@@ -1,0 +1,31 @@
+<g id="additive_panel">
+  <circle id="additive_palette_0" cx="-100" cy="-100" r="1" fill="#CDCDCD" stroke="#CDCDCD" stroke-width="1"/>
+  <path d="M0 0 L480 0 L480 20 L0 20 Z" fill="#000000"/>
+  <path id="additive_node_0" d="M100 116 Q108 124 116 116 Q124 124 132 116 Q140 124 148 116 Q156 124 164 116 Q172 124 180 116 Q188 124 196 116 Q204 124 212 116 Q220 124 228 116 Q236 124 244 116 Q252 124 260 116 Q268 124 276 116 Q284 124 292 116 Q300 124 308 116 Q316 124 324 116 Q332 124 340 116 Q348 124 356 116 Q364 124 372 116" fill="#191919"/>
+  <path id="additive_node_1" d="M100 116 Q108 124 116 116 Q124 124 132 116 Q140 124 148 116 Q156 124 164 116 Q172 124 180 116 Q188 124 196 116 Q204 124 212 116 Q220 124 228 116 Q236 124 244 116 Q252 124 260 116 Q268 124 276 116 Q284 124 292 116 Q300 124 308 116 Q316 124 324 116 Q332 124 340 116 Q348 124 356 116 Q364 124 372 116" fill="#323232"/>
+  <path id="additive_node_2" d="M100 116 Q108 124 116 116 Q124 124 132 116 Q140 124 148 116 Q156 124 164 116 Q172 124 180 116 Q188 124 196 116 Q204 124 212 116 Q220 124 228 116 Q236 124 244 116 Q252 124 260 116 Q268 124 276 116 Q284 124 292 116 Q300 124 308 116 Q316 124 324 116 Q332 124 340 116 Q348 124 356 116 Q364 124 372 116" fill="#4B4B4B"/>
+  <path id="additive_node_3" d="M100 116 Q108 124 116 116 Q124 124 132 116 Q140 124 148 116 Q156 124 164 116 Q172 124 180 116 Q188 124 196 116 Q204 124 212 116 Q220 124 228 116 Q236 124 244 116 Q252 124 260 116 Q268 124 276 116 Q284 124 292 116 Q300 124 308 116 Q316 124 324 116 Q332 124 340 116 Q348 124 356 116 Q364 124 372 116" fill="#646464"/>
+  <path id="additive_node_4" d="M100 116 Q108 124 116 116 Q124 124 132 116 Q140 124 148 116 Q156 124 164 116 Q172 124 180 116 Q188 124 196 116 Q204 124 212 116 Q220 124 228 116 Q236 124 244 116 Q252 124 260 116 Q268 124 276 116 Q284 124 292 116 Q300 124 308 116 Q316 124 324 116 Q332 124 340 116 Q348 124 356 116 Q364 124 372 116" fill="#7D7D7D"/>
+  <path id="additive_node_5" d="M100 116 Q108 124 116 116 Q124 124 132 116 Q140 124 148 116 Q156 124 164 116 Q172 124 180 116 Q188 124 196 116 Q204 124 212 116 Q220 124 228 116 Q236 124 244 116 Q252 124 260 116 Q268 124 276 116 Q284 124 292 116 Q300 124 308 116 Q316 124 324 116 Q332 124 340 116 Q348 124 356 116 Q364 124 372 116" fill="#969696"/>
+  <path id="additive_node_7" d="M0 0 L32 0 L32 1 L0 1 Z" fill="#323232"/>
+  <path id="additive_node_8" d="M0 0 L32 0 L32 1 L0 1 Z" fill="#4B4B4B"/>
+  <path id="additive_node_9" d="M0 0 L32 0 L32 1 L0 1 Z" fill="#7D7D7D"/>
+  <path id="additive_node_10" d="M0 0 L32 0 L32 1 L0 1 Z" fill="#969696"/>
+  <path id="additive_node_11" d="M0 0 L32 0 L32 1 L0 1 Z" fill="#AFAFAF"/>
+  <path id="additive_node_12" d="M0 0 L32 0 L32 1 L0 1 Z" fill="#CDCDCD"/>
+  <path id="additive_node_13" d="M0 0 L32 0 L32 1 L0 1 Z" fill="#323232"/>
+  <path id="additive_node_14" d="M0 0 L32 0 L32 1 L0 1 Z" fill="#4B4B4B"/>
+  <path id="additive_node_15" d="M0 0 L32 0 L32 1 L0 1 Z" fill="#7D7D7D"/>
+  <path id="additive_node_16" d="M0 0 L32 0 L32 1 L0 1 Z" fill="#969696"/>
+  <path id="additive_node_17" d="M0 0 L32 0 L32 1 L0 1 Z" fill="#AFAFAF"/>
+  <path id="additive_node_18" d="M0 0 L32 0 L32 1 L0 1 Z" fill="#CDCDCD"/>
+  <path id="additive_node_6" d="M100 116 Q108 124 116 116 Q124 124 132 116 Q140 124 148 116 Q156 124 164 116 Q172 124 180 116 Q188 124 196 116 Q204 124 212 116 Q220 124 228 116 Q236 124 244 116 Q252 124 260 116 Q268 124 276 116 Q284 124 292 116 Q300 124 308 116 Q316 124 324 116 Q332 124 340 116 Q348 124 356 116 Q364 124 372 116" fill="#FFFFFF"/>
+  <text id="additive_text_0" transform="matrix(1 0 0 1 640 320)" fill="#CBCBCB" font-family="UniversNextPro-Light, Univers Next Pro, Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="300" font-size="10"></text>
+  <text id="additive_text_1" transform="matrix(1 0 0 1 640 320)" fill="#CBCBCB" font-family="UniversNextPro-Light, Univers Next Pro, Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="300" font-size="10"></text>
+  <text id="additive_text_2" transform="matrix(1 0 0 1 640 320)" fill="#CBCBCB" font-family="UniversNextPro-Light, Univers Next Pro, Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="300" font-size="10"></text>
+  <text id="additive_text_3" transform="matrix(1 0 0 1 640 320)" fill="#CBCBCB" font-family="UniversNextPro-Light, Univers Next Pro, Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="300" font-size="10"></text>
+  <text id="additive_text_4" transform="matrix(1 0 0 1 640 320)" fill="#CBCBCB" font-family="UniversNextPro-Light, Univers Next Pro, Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="300" font-size="20"></text>
+  <text id="additive_text_5" transform="matrix(1 0 0 1 640 320)" fill="#CBCBCB" font-family="UniversNextPro-Light, Univers Next Pro, Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="300" font-size="20"></text>
+  <text id="additive_text_6" transform="matrix(1 0 0 1 640 320)" fill="#CBCBCB" font-family="UniversNextPro-Light, Univers Next Pro, Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="300" font-size="20"></text>
+  <text id="additive_text_7" transform="matrix(1 0 0 1 640 320)" fill="#CBCBCB" font-family="UniversNextPro-Light, Univers Next Pro, Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="300" font-size="20"></text>
+</g>

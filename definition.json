@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "id": "additive",
+  "name": "Additive",
+  "parameters": [
+    {
+      "id": "shape",
+      "label": "shape",
+      "default": 0.0,
+      "mapping": {
+        "kind": "linear",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "display": "percent"
+    },
+    {
+      "id": "growl",
+      "label": "growl",
+      "default": 0.509995,
+      "mapping": {
+        "kind": "linear",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "display": "percent"
+    },
+    {
+      "id": "twin",
+      "label": "twin",
+      "default": 0.0,
+      "mapping": {
+        "kind": "linear",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "display": "percent"
+    },
+    {
+      "id": "plasma",
+      "label": "plasma",
+      "default": 0.509995,
+      "mapping": {
+        "kind": "linear",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "display": "percent"
+    }
+  ],
+  "presets": {},
+  "resources": {
+    "voiceBytes": 6092,
+    "voiceAlignment": 4,
+    "voiceCapacity": 8,
+    "sharedBytes": 0,
+    "outputPeakQ31": 2147483647,
+    "display": {
+      "stateBytes": 14152,
+      "stateAlignment": 8,
+      "paths": 7,
+      "points": 0,
+      "nodes": 19,
+      "texts": 8,
+      "palette": 1,
+      "affine": 1,
+      "quadratic": 1,
+      "commands": 18
+    }
+  }
+}

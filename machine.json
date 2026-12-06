@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "sdk": "1.25",
+  "kind": "synth",
+  "description": "Up to 128 harmonics shaped into a wavetable, with a front sweeping through them.",
+  "presetDefaults": {
+    "amp": {
+      "attack": 0,
+      "decay": 25586,
+      "release": 30309,
+      "sustain": 32767
+    },
+    "volume": 22970
+  },
+  "presets": "presets"
+}
