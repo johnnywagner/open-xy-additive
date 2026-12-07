@@ -83,7 +83,11 @@ Unmute it everywhere.
 
 ## Additive's own checks
 
-- [ ] Low (C1) and high (C7) notes play in tune; a pitch bend glides smoothly
+- [ ] Low (C1) and high (C7) notes play in tune; a pitch bend glides smoothly, also across about 139 Hz (C#3), where the
+      wavetable changes size
+- [ ] shape 53, growl 99, twin 00, plasma 96 on a low note: loud but not clipped or harsher than its neighbours (a power
+      sum that once overflowed there)
+- [ ] Hold a note with every knob still for a minute, then turn one: it sounds throughout
 - [ ] Eight-note chords and fast repeated notes play without dropouts or clicks
 - [ ] Every control at full, on loud notes: no clipping
 - [ ] Create a new project and put Additive on a track: it starts from its saved sound (knobs, envelope, volume)
@@ -126,7 +130,8 @@ Once the machine's catalog entry is merged and released (the beta site from `sta
 
 Not failures, but worth confirming they haven't changed.
 
-- A note sounds from its 14th block (about 19 ms): its first wavetable is built over the blocks before.
-- Knob moves are heard over the next 0.1 to 0.2 s, as tables are rebuilt and crossfaded; a fast LFO is followed at about 10 Hz.
+- A note sounds from its 11th block (about 14.5 ms; its 15th, about 20 ms, under about 139 Hz): its first wavetable is
+  built over the blocks before.
+- Knob moves are heard over the next 50 to 100 ms, as tables are rebuilt and crossfaded; a fast LFO is followed at about 20 Hz.
 - Velocity: the SDK doesn't pass a synth its note velocity yet, so every note plays at velocity 0.8. The machine already defines the optional `note()` hook ([etcetc000/open-xy#361](https://github.com/etcetc000/open-xy/pull/361)) and will follow velocity once the SDK calls it. The OP-XY's own velocity gain still sets the level.
 - Level: the voice is rendered at full scale (declared `outputPeakQ31`), not the half scale the SDK suggests, to sit at the level of stock's engines.

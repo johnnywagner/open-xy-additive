@@ -39,10 +39,10 @@ typedef struct {
     Half up;
 } Resonator;
 
-// ---- additive: a single-cycle wavetable rebuilt by an inverse FFT, its work spread over a round of 68 blocks
+// ---- additive: a single-cycle wavetable rebuilt by an inverse FFT, its work spread over a round of 34 blocks
 // Three tables (fading out, fading in, being built), the FFT buffers, and the partial levels in progress.
-#define BN 512                          // largest table, points
-#define BK 128                          // most partials
+#define BN 1024                         // largest table, points
+#define BK 256                          // most partials
 typedef struct {                        // the settings of the table being built, worked out once and used across the round
     i32 K, lg;                          // partials, log2 of the table size
     i32 c, cs;                          // tone: the peak's place, and the place its upper side is measured from (log2 partial, Q16)
@@ -54,33 +54,37 @@ typedef struct {                        // the settings of the table being built
 } AdditiveSet;
 typedef struct {
     AdditiveSet set;
-    u32 ph, nb;                         // the table's phase; blocks since the note began
+    u32 ph, kq;                         // the table's phase; additive_set's quotients for the note, K | Kh << 16 (0: none yet)
     u32 ph2;                            // phase's upper half: the detuned second read's phase (the reese)
     i32 stage, ia, ib, ic, lg[3];       // the build's stage and which table plays, fades in and is built
     i32 hr[3];                          // each table's headroom: the gain (Q14) that plays its peak at 30000 (tables are made at half level)
     Ramp g;
-    AdditiveSet tset[3];                // the settings each table was built from
+    // (what every block reads, together: fewer data lines)
     i32 skip;                           // 1: this round's table would be the one playing (both tables already are): not built
     i32 warm;                           // 1 while the note's first table is built, over the first ADDITIVE_WARM blocks (silent)
     i32 fade;                           // blocks left of the fade-in once it sounds (two)
+    i32 bt;                             // tone's bite: blocks left (additive_bite_start)
+    i32 rq;                             // the reese's share last block (Q15), so it glides
+    i32 rr;                             // and over the rest's (Q15: rq / (1 - rq))
+    i32 stdy, vn; u32 ih, ih2;          // settled (held, its level and the reese's share still): the note it was for and its reads'
+                                        // steps, so a block plays straight from them (additive_held)
+    i32 nx, px, rise;                   // the note now and at the last table's settings (log2 increment, Q16): a pitch on the rise
+                                        // (a glide, a bend: rise) builds the next table for where it is going (additive_set)
+    AdditiveSet tset[3];                // the settings each table was built from
     i32 tn;                             // the sine transform's input shift (additive_pre to additive_out)
     i32 fn; q31 fg, fa1, ftop;          // the level (additive_fill1 to additive_pre): the shift, the gain, the fundamental, the loudest
     int16_t kz, kr, kb0, kb1, kc0, kc1, ksl, ka;   // where the partials' factors start and end (the zap, its ramp, the bump, the
                                         // second, the slope, the slope's top two octaves)
-    i32 rq;                             // the reese's share last block (Q15), so it glides
     i32 pk, po;                         // additive_out's peak and odd points' running sum, from chunk to chunk
     q31 bb, b2, sk, skp;                // tone's and shape's upper halves, for the table being built: the floor under the bump, the
                                         // second bump, the slope (on the primes) (set by c, K, wi and wf, so not in AdditiveSet)
-    i32 bt; q31 bD, bq, bk;             // tone's bite: blocks left, the second read's lead at the start (of a cycle), 1 / its blocks, its share
-    i32 nx, px, rise, fast;             // the note now and at the last table's settings (log2 increment, Q16): a pitch on the rise
-                                        // (a glide, a bend: rise) builds the next table for where it is going (additive_set), and a
-                                        // 256-point one in half a round (fast: two plan rows a block, the crossfade twice as quick)
-    Half up;
+    q31 bD, bq, bk;                     // tone's bite: the second read's lead at the start (of a cycle), 1 / its blocks, its share
+    q31 sp[4];                          // the knobs the settings were last worked out for (held, with the note: not again)
     // last, and not cleared at a note's start (each is written before it is read: ADDITIVE_KEEP)
     int16_t tab[3][BN + 2];             // (each with a guard point after its last: 0, as its first, so a read needs no wrap)
-    q31 ri[BN], a[BK + 1];              // the FFT's complex points, real and imaginary side by side
+    q31 ri[BN / 2], a[BK + 1];              // the FFT's complex points, real and imaginary side by side
 } Additive;
-#define ADDITIVE_KEEP ((int)(sizeof(int16_t) * 3 * (BN + 2) + sizeof(q31) * (BN + BK + 1)))
+#define ADDITIVE_KEEP ((int)(sizeof(int16_t) * 3 * (BN + 2) + sizeof(q31) * (BN / 2 + BK + 1)))
 
 // ---- barcode: FM, a carrier and two pairs of operators at neighbouring ratios, crossfaded
 typedef struct { u32 pc, p1[2], p2[2]; q31 f0, f1[2], f2[2]; Ramp t, t2, d; Dc dc; i32 r[2], ro[2], fade[2]; } Barcode;   // r: op1's, op2's ratio; ro, fade: the one it left, fading out

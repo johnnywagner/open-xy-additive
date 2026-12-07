@@ -1,6 +1,6 @@
 # Additive
 
-Up to 128 harmonics shaped into a wavetable, with a front sweeping through them.
+Up to 256 harmonics shaped into a wavetable, with a front sweeping through them.
 
 A synth for the OP-XY, built with the [Open-XY SDK](https://github.com/etcetc000/open-xy) (machine ID `additive`).
 Plain fixed-point C++, four controls, its own drawn screen in greys.
@@ -19,9 +19,13 @@ It starts from a saved sound: the controls' defaults (Shift + M1) and the init p
 
 ## Known limits
 
-- A note sounds from its 14th block (about 19 ms): its first wavetable is built over the blocks before.
-- Knob moves are heard over the next 0.1 to 0.2 s, as tables are rebuilt and crossfaded; a fast LFO is followed at about 10 Hz.
+- A note sounds from its 11th block (about 14.5 ms; its 15th, about 20 ms, under about 139 Hz): its first wavetable is
+  built over the blocks before.
+- Knob moves are heard over the next 50 to 100 ms, as tables are rebuilt and crossfaded; a fast LFO is followed at about 20 Hz.
 - Velocity: the SDK doesn't pass a synth its note velocity yet, so every note plays at velocity 0.8. The machine already defines the optional `note()` hook ([etcetc000/open-xy#361](https://github.com/etcetc000/open-xy/pull/361)) and will follow velocity once the SDK calls it. The OP-XY's own velocity gain still sets the level.
+- CPU: a voice's table is rebuilt in small jobs while it plays, so the cost is spread evenly; with twin past 50 each
+  sample reads both tables twice (the reese), its heaviest case. The catalog entry carries the device readout.
+- Memory: a voice is 9,688 bytes (three wavetables of up to 1024 points and the FFT's buffers).
 - Level: the voice is rendered at full scale (declared `outputPeakQ31`), not the half scale the SDK suggests, to sit at the level of stock's engines.
 
 ## Where the code comes from

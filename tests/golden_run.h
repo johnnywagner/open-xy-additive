@@ -72,5 +72,13 @@ static u64 golden_extra(int e) {
             syn_render(&gv, p, out); golden_hash_block(&h, out);
         }
     }
+    if (e == ENG_ADDITIVE) {                                  // additive's loudest power: growl and plasma high, shape at the
+        static const int AN[2] = { 42, 0 };                   // sync, 256 harmonics (its sum passes 2^31: additive_fill2)
+        static const q31 AP[2][4] = { { QF(0.5354), QF(1.0), 0, QF(0.9697) }, { QF(0.7273), QF(0.9899), 0, QF(0.9899) } };
+        for (int r = 0; r < 2; ++r) {
+            syn_start(&gv, e, AN[r] << 8, Q1, 900 + r);
+            for (int b = 0; b < 120; ++b) { syn_render(&gv, AP[r], out); golden_hash_block(&h, out); }
+        }
+    }
     return h;
 }

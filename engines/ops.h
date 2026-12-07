@@ -3,6 +3,7 @@
 // no #if and no assembly. tests/golden.txt checks this file gives the same sound as engines/ops.h.
 #pragma once
 #include <opxy/q31.hpp>
+#include <opxy/q15.hpp>
 
 // The three entry points are file-local: each machine includes engines.cpp in its one engine.cpp, so six machines in
 // one firmware never define the same names.
@@ -15,6 +16,8 @@
 // floor(a b / 2^31), saturating the one overflow; saturating add and subtract.
 INL q31 mul(q31 a, q31 b) { return opxy::q31::multiply(a, b); }
 INL q31 adds(q31 a, q31 b) { return opxy::q31::add(a, b); }
+// The product of two 16-bit values in the low halves of words: the one 16 x 16 multiply.
+INL i32 prod16(i32 a, i32 b) { return opxy::q15::product(a, b); }
 INL q31 subs(q31 a, q31 b) { return opxy::q31::subtract(a, b); }
 
 // Redundant sign bits of x > 0: how far x shifts left before bit 30 is set (31 for x <= 0). A binary search: the device

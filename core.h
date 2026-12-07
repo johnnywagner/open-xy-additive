@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <opxy/audio.hpp>
 #include <opxy/q31.hpp>
+#include <opxy/q15.hpp>
 // The engines in a namespace of their own (their headers include nothing new here), so their names (Voice among
 // them) never meet the SDK's or another machine's.
 namespace additive { namespace synthlab {
@@ -19,6 +20,6 @@ struct Voice {
     opxy::i32 velocity;   // Q31 0..1: the note hook's, or 0.8 (the player's own) until the SDK gives one
     opxy::u32 waiting;    // 1 from start until the first render, which knows the pitch
 };
-static_assert(sizeof(Voice) == 6092, "definition.json voiceBytes");
+static_assert(sizeof(Voice) == 9688, "definition.json voiceBytes");
 struct Shared {};
 }

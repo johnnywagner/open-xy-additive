@@ -14,8 +14,8 @@ using namespace additive::synthlab;
 int main() {
     int bad = 0;
     const u64 main_hash = golden_run(ENG_ADDITIVE), extra_hash = golden_extra(ENG_ADDITIVE);
-    if (main_hash != 0x313f18d2e5ac4d45ull || extra_hash != 0x12d8cb1cabbe072full) {
-        std::printf("FAIL golden: %016llx %016llx, want 313f18d2e5ac4d45 12d8cb1cabbe072f\n",
+    if (main_hash != 0xea05e8a0d2b41da3ull || extra_hash != 0x46e608b3d44a0893ull) {
+        std::printf("FAIL golden: %016llx %016llx, want ea05e8a0d2b41da3 46e608b3d44a0893\n",
                     (unsigned long long)main_hash, (unsigned long long)extra_hash);
         ++bad;
     }

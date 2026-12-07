@@ -50,7 +50,7 @@
   ],
   "presets": {},
   "resources": {
-    "voiceBytes": 6092,
+    "voiceBytes": 9688,
     "voiceAlignment": 4,
     "voiceCapacity": 8,
     "sharedBytes": 0,

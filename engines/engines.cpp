@@ -14,7 +14,7 @@ static inline q31 fm_nf(u32 inc) {
 #define L2_NYQ Q16(30.728)                    // log2 of ~18.3 kHz as a phase increment, Q16
 #define NYQ_CAP 0x6a000000u             // ~18.3 kHz as a phase increment
 #define HALF_CAP 0x3a000000u            // ~10 kHz: the half rate's top (resonator)
-#define ADDITIVE_CAP 0x33ac0000u  // ~8.9 kHz: additive's, two semitones under (additive_set)
+#define ADDITIVE_CAP 0x67580000u  // ~17.8 kHz: additive's, two semitones under ~20 kHz (additive_set)
 
 static void zero(void *p, int bytes) {
     u32 *w = (u32 *)p;
@@ -71,14 +71,15 @@ template <int Q4> NOINL q31 half_up(Half *z, const q31 *in, q31 *out) {
 //          second under it and a gentler slope, twin lifts the slope's start
 //   plasma a front through the harmonics, set by the knob: 00 a few harmonics, the rest coming in from the bottom up
 //          as it turns, each flashing (+9 dB) as the front nears it, to the full sound at 99. No movement of its own.
-// Up to 128 harmonics, each with its own level, turned into a single-cycle table by an inverse FFT, the work spread as jobs over
-// a round of 68 blocks (99 ms: so no block costs more than 2.6%) while the last table crossfades into the one before; a knob's
-// move is heard over the next two rounds. The knobs only weigh partials, so nothing they do can move the pitch, ring or run
-// away; the level holds because the total power is kept. A note's first table is built over its first 13 blocks (18.9 ms,
+// Up to 256 harmonics, each with its own level, turned into a single-cycle table by an inverse FFT, the work spread as jobs over
+// a round of 34 blocks (49 ms, two plan jobs a block) while the last table crossfades into the one before; a knob's
+// move is heard over the next two rounds (50 to 100 ms). The knobs only weigh partials, so nothing they do can move the pitch, ring or run
+// away; the level holds because the total power is kept. A note's first table is built over its first 10 blocks (14.5 ms; 14, 20 ms, under ~139 Hz;
 // silent).
 // ============================================================================
 #define L2_NYQ Q16(30.728)
-INL int16_t clamp16(q31 v) { v = v < 32767 ? v : 32767; v = v > -32767 ? v : -32767; return (int16_t)v; }   // (MIN, MAX: no branch)
+#define ALIGN32 __attribute__((aligned(32)))   // (a function a block runs starts on a cache line: a line fewer to fetch)
+INL int16_t clamp16(q31 v) { v = v < 16383 ? v : 16383; v = v > -16383 ? v : -16383; return (int16_t)v; }   // (MIN, MAX: no branch; a quarter of full scale, so two points' difference fits 16 bits)
 // plasma (zap in the code, its first name): a front through the harmonics, set by the knob (no movement): those under it in, flashing as they near it, those over
 // it out. From 00 (where 16 was: a few harmonics) to 1.5 octaves past the top partial at 99 (the full sound, the flash all but faded).
 // Octaves over the fundamental (Q16), so it takes the same share of every note's harmonics.
@@ -157,22 +158,25 @@ static void additive_shape(AdditiveSet *z, q31 x) {
     z->sr = (i32)exp2s(Q16(16) + lr, 0); z->sir = (i32)exp2s(Q16(16) - lr, 0);
 }
 // The settings for one table.
-NOINL void additive_set(Additive *s, const q31 *p, u32 inc) {
+NOINL ALIGN32 void additive_set(Additive *s, const q31 *p, u32 inc) {
     AdditiveSet *z = &s->set;
-    int K = (int)(NYQ_CAP / inc);                             // the knobs span the partials to ~18 kHz,
-    if (K > BK) K = BK;
-    if (K < 1) K = 1;
-    // those to ~8.9 kHz are made (it plays at the half rate: two semitones under ~10 kHz, so a bend up to a table's next build
-    // stays under the half rate's 11 kHz). A table plays from the end of its round to the end of the next, so while the note is
-    // rising (a glide, a bend) the partials made are those under 8.9 kHz where it will be by then: as far again as it rose this
+    const i32 dx = s->nx - s->px;                             // (the note as at the last settings: its two quotients as they were,
+    u32 kk = s->kq;                                           // kept in kq, K and the note's own Kh, so no divide)
+    if (dx != 0 || kk == 0) {
+        u32 K = NYQ_CAP / inc, Kn = ADDITIVE_CAP / inc;
+        K = K > BK ? BK : K < 1 ? 1 : K; Kn = Kn > 0xffff ? 0xffff : Kn;
+        s->kq = kk = K | Kn << 16;
+    }
+    const int K = (int)(kk & 0xffff);                         // the knobs span the partials to ~18 kHz,
+    // those to ~17.8 kHz are made (two semitones under ~20 kHz, so a bend up to a table's next build stays under 22 kHz). A table plays from the end of its round to the end of the next, so while the note is
+    // rising (a glide, a bend) the partials made are those under 17.8 kHz where it will be by then: as far again as it rose this
     // last round, twice (up to two octaves). Held or falling, the note's own.
-    const i32 dx = s->nx - s->px;
     s->px = s->nx; s->rise = dx > Q16(1.0 / 12);
     i32 xk = dx > 0 ? s->nx + (dx > Q16(1) ? Q16(2) : dx << 1) : s->nx;
     if (xk > Q16(31.5)) xk = Q16(31.5);
-    int Kh = (int)(ADDITIVE_CAP / (xk == s->nx ? inc : exp2s(xk, 0)));
+    int Kh = xk == s->nx ? (int)(kk >> 16) : (int)(ADDITIVE_CAP / exp2s(xk, 0));
     z->K = Kh > K ? K : Kh < 1 ? 1 : Kh;
-    z->lg = z->K > BK / 2 ? 9 : 8;                            // a 256-point table holds up to 64 partials
+    z->lg = z->K > 128 ? 10 : z->K > 64 ? 9 : 8;              // a table of N points holds up to N / 4 partials
     additive_shape(z, p[0]);
     i32 lK = LOG2K[K];
     i32 c_lo = Q16(1), c_hi = lK - Q16(0.25);
@@ -186,25 +190,25 @@ NOINL void additive_set(Additive *s, const q31 *p, u32 inc) {
     // vowel's two formants) and eases the slope to 6 dB/octave (and gives each note its bite: additive_bite); shape's
     // primes fall less steeply (1/k to 1/k^0.6 through the last third) and the slope above the bump eases on them alone (to 3
     // dB/octave), so they ring out over it
-    const q31 ut = upper_half(p[1]);
     z->cs = z->c + mul(c_hi - c_lo, mul(QF(0.45), mul(u, sq(lo))));
     if (z->cs > lK) z->cs = lK;
-    s->bb = (Q1 >> 3) - (ut >> 4);                            // the floor under the bump: 1/8 to 1/16
-    s->b2 = mul(QF(0.3125), ut);                              // the second bump's height (the first's 0.625)
-    s->sk = Q1 - (ut >> 1);                                   // the slope, 12 to 6 dB/octave
-    s->skp = s->sk - mul(s->sk - QF(0.25), z->wi == 3 ? z->wf : 0);   // the slope on the primes: theirs eases to 3 dB/octave as they come in
     i32 lP0 = z->c + Q16(1);                                  // phase: the first notch an octave above the bump
     if (lP0 > lK) lP0 = lK;
     if (lP0 < Q16(2.5)) lP0 = Q16(2.5);
     z->cstep = exp2s(Q16(32) - (lP0 + mul(Q16(0.678) - lP0, p[2])), 0);   // one comb cycle every P partials
     additive_zap(s, p[3], lK);
-    z->zq = exp2s(Q16(31) - z->zF, 0);                       // 2^(31 - zF): k zq is k 2^-zF in Q31 (the zap's flash)
 }
 // Where the slope eases (to a quarter: the sheen): its top two octaves, or from its start if that is higher (log2 partial, Q16).
 INL i32 additive_la(const AdditiveSet *z) { const i32 l = LOG2K[z->K] - Q16(2); return l > z->cs ? l : z->cs; }
 // Where each of the partials' factors starts and ends, found once for the table (each chunk of them keeps to its own).
 NOINL void additive_bounds(Additive *s) {
-    const AdditiveSet *z = &s->set;
+    AdditiveSet *z = &s->set;
+    const q31 ut = upper_half(s->sp[1]);                      // (the rest of the settings, from the knobs they were worked out for)
+    s->bb = (Q1 >> 3) - (ut >> 4);                            // the floor under the bump: 1/8 to 1/16
+    s->b2 = mul(QF(0.3125), ut);                              // the second bump's height (the first's 0.625)
+    s->sk = Q1 - (ut >> 1);                                   // the slope, 12 to 6 dB/octave
+    s->skp = s->sk - mul(s->sk - QF(0.25), z->wi == 3 ? z->wf : 0);   // the slope on the primes: theirs eases to 3 dB/octave as they come in
+    z->zq = exp2s(Q16(31) - z->zF, 0);                       // 2^(31 - zF): k zq is k 2^-zF in Q31 (the zap's flash)
     const int K1 = z->K + 1;
     s->kz = additive_kb(z->zF - 1, 2, K1 > 2 ? K1 : 2);       // the zap's front (from it on, nothing), its ramp's start
     s->kr = additive_kb(z->zF - Q16(0.2), 2, s->kz);
@@ -342,13 +346,14 @@ NOINL void additive_fill1(Additive *s) {
 NOINL void additive_fill2(Additive *s) {                      // (the power, a job of its own)
     const int K = s->set.K, n = s->fn;
     const q31 *a = s->a, a1 = s->fa1;
-    q31 S = mul(a1, a1) >> 2;
-    { const q31 *p = a + 2; for (int k = K - 1; k > 0; --k) { const q31 v = *p++ << n; S += mul(v, v) >> 2; } }
-    if (S < 0x100000) S = 0x100000;
-    Recip ri = recip(sqrt_q31(S));
+    u64 S = (u32)(mul(a1, a1) >> 2);                         // (summed wide: 256 partials, the bump high and plasma up, pass 2^31)
+    { const q31 *p = a + 2; for (int k = K - 1; k > 0; --k) { const q31 v = *p++ << n; S += (u32)(mul(v, v) >> 2); } }
+    int m = 0;                                                // (past 2^31: a quarter of it, m times, and the gain halved as many)
+    while (S > 0x7fffffffu) { S >>= 2; ++m; }
+    Recip ri = recip(sqrt_q31(S < 0x100000 ? 0x100000 : (q31)S));
     q31 G = mul(QF(0.07775), ri.m);                          // 0.311 / sqrt(4 S'), Q28, at half
     const int gs = ri.sh > 5 ? 5 : ri.sh;
-    s->fg = gs >= 1 ? G << (gs - 1) : G >> 1;
+    s->fg = (gs >= 1 ? G << (gs - 1) : G >> 1) >> m;
 }
 // count butterflies (a at x, b half points on), the data stepping by step points and the twiddles by ts: out of line and
 // counted down, so the compiler keeps a hardware loop. Points are (re, im) side by side, as are the twiddles (cos, sin).
@@ -372,29 +377,29 @@ template <int ST> NOINL void fft_r4(q31 *x, int b0, int b1) {
     const int h = 1 << ST, hw = 2 * h;                        // (hw: h in words)
     if (ST == 0) {                                            // all twiddles 1
         q31 *p = x + 8 * b0;
-        for (int b = b1 - b0; b; --b, p += 8) {
-            const q31 t0r = p[0] >> 2, t0i = p[1] >> 2, t1r = p[2] >> 2, t1i = p[3] >> 2;
-            const q31 t2r = p[4] >> 2, t2i = p[5] >> 2, t3r = p[6] >> 2, t3i = p[7] >> 2;
-            const q31 sr = t0r + t1r, si = t0i + t1i, dr = t0r - t1r, di = t0i - t1i;
-            const q31 er = t2r + t3r, ei = t2i + t3i, fr = t2r - t3r, fi = t2i - t3i;
-            p[0] = sr + er; p[1] = si + ei; p[4] = sr - er; p[5] = si - ei;
+        for (int b = b1 - b0; b; --b, p += 8) {               // (the real parts, then the imaginary: fewer values live at once)
+            q31 a = p[0] >> 2, c = p[2] >> 2; const q31 sr = a + c, dr = a - c;
+            a = p[4] >> 2; c = p[6] >> 2; const q31 er = a + c, fr = a - c;
+            p[0] = sr + er; p[4] = sr - er;
+            a = p[1] >> 2; c = p[3] >> 2; const q31 si = a + c, di = a - c;
+            a = p[5] >> 2; c = p[7] >> 2; const q31 ei = a + c, fi = a - c;
+            p[1] = si + ei; p[5] = si - ei;
             p[2] = dr - fi; p[3] = di + fr; p[6] = dr + fi; p[7] = di - fr;
         }
         return;
     }
     int j = b0 & (h - 1);
     q31 *p = x + 2 * ((b0 >> ST) * 4 * h + j);
-    const q31 *w0 = TW_R4 + (ST == 2 ? 0 : 24), *w = w0 + 6 * j;   // w^j, w^2j, w^3j side by side
-    for (int b = b1 - b0; b; --b) {
-        const q31 c1 = w[0], s1 = w[1], c2 = w[2], s2 = w[3], c3 = w[4], s3 = w[5];
-        q31 xr = p[hw], xi = p[hw + 1];
-        const q31 t1r = (mul(xr, c2) - mul(xi, s2)) >> 2, t1i = (mul(xr, s2) + mul(xi, c2)) >> 2;
-        xr = p[2 * hw]; xi = p[2 * hw + 1];
-        const q31 t2r = (mul(xr, c1) - mul(xi, s1)) >> 2, t2i = (mul(xr, s1) + mul(xi, c1)) >> 2;
-        xr = p[3 * hw]; xi = p[3 * hw + 1];
-        const q31 t3r = (mul(xr, c3) - mul(xi, s3)) >> 2, t3i = (mul(xr, s3) + mul(xi, c3)) >> 2;
-        const q31 t0r = p[0] >> 2, t0i = p[1] >> 2;
+    const q31 *w0 = TW_R4 + (ST == 2 ? 0 : ST == 4 ? 24 : 120), *w = w0 + 6 * j;   // w^j, w^2j, w^3j side by side
+    for (int b = b1 - b0; b; --b) {                           // (x2 and x3 first, then x1 and x0: fewer values live at once)
+        q31 xr = p[2 * hw], xi = p[2 * hw + 1], c = w[0], sn = w[1];
+        const q31 t2r = (mul(xr, c) - mul(xi, sn)) >> 2, t2i = (mul(xr, sn) + mul(xi, c)) >> 2;
+        xr = p[3 * hw]; xi = p[3 * hw + 1]; c = w[4]; sn = w[5];
+        const q31 t3r = (mul(xr, c) - mul(xi, sn)) >> 2, t3i = (mul(xr, sn) + mul(xi, c)) >> 2;
         const q31 er = t2r + t3r, ei = t2i + t3i, fr = t2r - t3r, fi = t2i - t3i;
+        xr = p[hw]; xi = p[hw + 1]; c = w[2]; sn = w[3];
+        const q31 t1r = (mul(xr, c) - mul(xi, sn)) >> 2, t1i = (mul(xr, sn) + mul(xi, c)) >> 2;
+        const q31 t0r = p[0] >> 2, t0i = p[1] >> 2;
         const q31 sr = t0r + t1r, si = t0i + t1i, dr = t0r - t1r, di = t0i - t1i;
         p[0] = sr + er; p[1] = si + ei; p[2 * hw] = sr - er; p[2 * hw + 1] = si - ei;
         p[hw] = dr - fi; p[hw + 1] = di + fr; p[3 * hw] = dr + fi; p[3 * hw + 1] = di - fr;
@@ -412,8 +417,8 @@ NOINL void fft_r2last(q31 *x, int j0, int j1) { fft_run(x + 2 * j0, 64, 1, TW128
 // keeps: the odd points are a running sum, which would gather their rounding), and packed straight into their places as
 // z_m = y_2m - i y_2m+1 (conjugated: the FFT runs inverse) in bit-reversed order.
 NOINL void additive_pre(Additive *s, int k0, int k1) {
-    const int lg = s->set.lg, L = 1 << (lg - 1), st = 1 << (9 - lg), dsh = 9 - lg, K = s->set.K, fn = s->fn;
-    const uint8_t *at = lg == 9 ? PRE_AT9 : PRE_AT8;         // (where y_k goes)
+    const int lg = s->set.lg, L = 1 << (lg - 1), st = 1 << (10 - lg), dsh = 10 - lg, K = s->set.K, fn = s->fn;
+    const uint16_t *at = lg == 10 ? PRE_AT10 : lg == 9 ? PRE_AT9 : PRE_AT8;         // (where y_k goes)
     const q31 G = s->fg, *a = s->a; q31 *z = s->ri;
     if (k0 == 1) {                                            // the shift: from the loudest at the largest droop's undoing (it
         const q31 bd = mul(mul(s->ftop, G) << 3, DROOP[K << dsh]);   // grows with k), a bound on the loudest partial
@@ -421,7 +426,7 @@ NOINL void additive_pre(Additive *s, int k0, int k1) {
         s->tn = n;
         z[0] = 0;
         z[at[L / 2]] = L / 2 <= K ? (mul(mul(a[L / 2] << fn, G) << 3, DROOP[(L / 2) << dsh]) << n) << 1 : 0;
-        const q31 b = mul(mul(s->fa1, G) << 3, DROOP[1 << dsh]) << n, m = mul(SIN256[st], b), h = b >> 1;   // the fundamental
+        const q31 b = mul(mul(s->fa1, G) << 3, DROOP[1 << dsh]) << n, m = mul(SIN512[st], b), h = b >> 1;   // the fundamental
         z[at[1]] = -(m + h); z[at[L - 1]] = h - m;            // (floored), k = 1: odd
         k0 = 2;
     }
@@ -430,8 +435,8 @@ NOINL void additive_pre(Additive *s, int k0, int k1) {
         const int k = (k0 & 1) == odd ? k0 : k0 + 1, c = (ke - k + 1) >> 1;
         const q31 sg = -odd;                                  // (x ^ sg) - sg: x, or -x for the odd
         if (c > 0) {
-            const q31 *ap = a + k, *sp = SIN256 + k * st, *dr = DROOP + (k << dsh); const int ss = 2 * st, ds = 2 << dsh;
-            const uint8_t *ia = at + k, *ib = at + L - k;
+            const q31 *ap = a + k, *sp = SIN512 + k * st, *dr = DROOP + (k << dsh); const int ss = 2 * st, ds = 2 << dsh;
+            const uint16_t *ia = at + k, *ib = at + L - k;
             int i1 = *ia, i2 = *ib;                           // (each index fetched a step ahead, so its address is ready)
             for (int j = c; j; --j) {
                 ia += 2; ib -= 2;
@@ -453,8 +458,8 @@ NOINL void additive_pre(Additive *s, int k0, int k1) {
     const i32 ve = clamp16((rd - (I)) >> sh), vo = clamp16((odd + rd) >> sh); \
     te[0] = (int16_t)ve; te[1] = (int16_t)vo; tb[0] = (int16_t)-ve; tb[-1] = (int16_t)-vo; te += 2; tb -= 2; \
     const i32 ae = ve < 0 ? -ve : ve, ao = vo < 0 ? -vo : vo; pk = ae > pk ? ae : pk; pk = ao > pk ? ao : pk; }
-NOINL void additive_out(Additive *s, int16_t *t, int m0, int m1) {
-    const int lg = s->set.lg, L = 1 << (lg - 1), H = L / 2, d = 2 << (9 - lg), sh = 17 - lg + s->tn;
+NOINL ALIGN32 void additive_out(Additive *s, int16_t *t, int m0, int m1) {
+    const int lg = s->set.lg, L = 1 << (lg - 1), H = L / 2, d = 2 << (10 - lg), sh = 18 - lg + s->tn;   // (a quarter of full scale)
     q31 *w = s->ri; const q31 rd = (q31)1 << (sh - 1);
     i32 pk = s->pk, odd = s->po;
     int16_t *te = t + 2 * m0, *tb = t + 2 * L - 2 * m0;
@@ -468,7 +473,7 @@ NOINL void additive_out(Additive *s, int16_t *t, int m0, int m1) {
     }
     if (m0 < H / 2) {
         const int e = m1 < H / 2 ? m1 : H / 2;
-        const q31 *cp = SIN256 + 128 - d * m0, *sp = SIN256 + d * m0;   // cos(2 pi m / L), sin(2 pi m / L)
+        const q31 *cp = SIN512 + 256 - d * m0, *sp = SIN512 + d * m0;   // cos(2 pi m / L), sin(2 pi m / L)
         q31 *wa = w + 2 * m0, *wb = w + 2 * (H - m0);
         for (int m = e - m0; m > 0; --m, cp -= d, sp += d, wa += 2, wb -= 2) {
             const q31 pr = wa[0] >> 1, qi = wa[1] >> 1, ur = wb[0] >> 1, vi = wb[1] >> 1, cs = *cp, sn = *sp;
@@ -487,98 +492,106 @@ NOINL void additive_out(Additive *s, int16_t *t, int m0, int m1) {
     { const q31 *wa = w + 2 * m0; for (int m = m1 - m0; m > 0; --m, wa += 2) ADDITIVE_PUT(wa[0], wa[1]); }   // (kept)
     s->pk = pk; s->po = odd;
 }
-// The same, played: each sample at the level g ramps to (o: the output, at the half rate), the crossfade x stepping dx a sample
-// (with the reese, at the level times the rest of its share: its second read is added after). One table alone (additive_play1:
-// nothing building, so both sides of the crossfade are it) is one read; the usual crossfade, both tables one size LG over a round,
-// has its own loop (the size and the step constants); the rest (additive_play2v: tables of two sizes, across a crossfade where a
-// glide or bend took the note over ~139 Hz, or a crossfade over half a round, rising) the same with them in registers. Each read
-// on to the guard point after the last, so no wrap, and each read's address worked out a sample ahead (on the Blackfin an
-// address register used just after it is set stalls).
+// The same, played. One table alone (additive_play1: nothing building, so both sides of the crossfade are it): one read a sample,
+// at the level g ramps to (with the reese, at the level times the rest of its share: its second read is added after). Crossfading
+// (the usual crossfade, both tables one size LG over a round, additive_xf2, its own loop for the size; the rest, additive_play2v:
+// tables of two sizes, where a glide or bend took the note over ~139 Hz between builds): the reads crossfaded, x stepping
+// ADDITIVE_DX a sample, into o, then at the level in a pass of their own (additive_mix, with the reese's points). Each read on to the guard point after the last, so no wrap, and each
+// read's address worked out a sample ahead (on the Blackfin an address register used just after it is set stalls).
+// A 16 x 16 multiply (one cycle on the Blackfin, "R = R.L * R.L (IS)"), its product down 15: a read between two table points
+// (d their difference, f the fraction, Q15) or a crossfade. Tables are made at a quarter of full scale, so d always fits.
+#define L16(d, f) (prod16((d), (f)) >> 15)
 #define ADDITIVE_RDV(T, U, P, X, Y) { const u32 i0 = (P) >> (32 - LG), f = ((P) << LG) >> 17; const i32 a0 = (T)[i0]; \
     const u32 j0 = (P) >> (32 - LB), h = ((P) << LB) >> 17; const i32 b0 = (U)[j0]; \
-    const i32 ya = a0 + ((((T)[i0 + 1] - a0) * (i32)f) >> 15), yb = b0 + ((((U)[j0 + 1] - b0) * (i32)h) >> 15); Y = ya + (((yb - ya) * (X)) >> 15); }
-#define ADDITIVE_ROUND 68                                     // a round: blocks to a table (99 ms)
-#define ADDITIVE_DX (32768 / (ADDITIVE_ROUND * HB))           // the crossfade's step a sample (each block's start set exactly)
+    const i32 ya = a0 + L16((T)[i0 + 1] - a0, f), yb = b0 + L16((U)[j0 + 1] - b0, h); Y = ya + L16(yb - ya, (X)); }
+#define ADDITIVE_ROUND 34                                     // a round: blocks to a table (49 ms)
+#define ADDITIVE_DX (32768 / (ADDITIVE_ROUND * BLOCK) - 1)       // the crossfade's step a sample (each block's start set exactly;
+                                                                 // under, so the round's last sample stays under 1)
 #define ADDITIVE_RD1(T, P, Y) { const u32 i0 = (P) >> (32 - LG), f = ((P) << LG) >> 17; const i32 a0 = (T)[i0]; \
-    Y = a0 + ((((T)[i0 + 1] - a0) * (i32)f) >> 15); }
-#define ADDITIVE_OUT(Y) { g += gd; *o++ = mul((Y) << 15, g) << 3; }
-template <int LG> NOINL u32 additive_play1(const int16_t *t, u32 ph, u32 ih, Ramp *gr, q31 *o) {
+    Y = a0 + L16((T)[i0 + 1] - a0, f); }
+#define ADDITIVE_OUT(Y) { g += gd; *o++ = mul((Y) << 15, g) << 4; }
+template <int LG> NOINL ALIGN32 u32 additive_play1(const int16_t *t, u32 ph, u32 ih, Ramp *gr, q31 *o) {
     q31 g = gr->v; const q31 gd = gr->d;
     ph += ih; const int16_t *pp = t + (ph >> (32 - LG));
-    for (int n = HB; n; --n) {
+    for (int n = BLOCK; n; --n) {
         const i32 a0 = pp[0], a1 = pp[1], f = (i32)((ph << LG) >> 17);
         ph += ih; pp = t + (ph >> (32 - LG));
-        const i32 y = a0 + (((a1 - a0) * f) >> 15);
+        const i32 y = a0 + L16(a1 - a0, f);
         ADDITIVE_OUT(y)
     }
     gr->v = g;
     return ph - ih;
 }
-template <int LG> NOINL u32 additive_play2(const int16_t *ta, const int16_t *tb, u32 ph, u32 ih, i32 x, Ramp *gr, q31 *o) {
-    const i32 dx = ADDITIVE_DX;
-    q31 g = gr->v; const q31 gd = gr->d;
-    ph += ih; u32 i0 = ph >> (32 - LG);
-    for (int n = HB; n; --n) {
-        const int16_t *pa = ta + i0, *pb = tb + i0;
-        const i32 f = (i32)((ph << LG) >> 17);
-        ph += ih; i0 = ph >> (32 - LG); x += dx;
-        const i32 a0 = pa[0], b0 = pb[0];
-        const i32 ya = a0 + (((pa[1] - a0) * f) >> 15), yb = b0 + (((pb[1] - b0) * f) >> 15), y = ya + (((yb - ya) * x) >> 15);
-        ADDITIVE_OUT(y)
+template <int LG> NOINL ALIGN32 u32 additive_rd(const int16_t *t, u32 ph, u32 ih, q31 *o) {   // a table's reads into o
+    ph += ih; const int16_t *pp = t + (ph >> (32 - LG));
+    for (int n = BLOCK; n; --n) {
+        const i32 a0 = pp[0], a1 = pp[1], f = (i32)((ph << LG) >> 17);
+        ph += ih; pp = t + (ph >> (32 - LG));
+        *o++ = a0 + L16(a1 - a0, f);
     }
-    gr->v = g;
     return ph - ih;
 }
-NOINL u32 additive_play2v(const int16_t *ta, const int16_t *tb, u32 ph, u32 ih, i32 x, i32 dx, int LG, int LB, Ramp *gr, q31 *o) {
-    q31 g = gr->v; const q31 gd = gr->d;
+template <int LG> NOINL ALIGN32 u32 additive_xf(const int16_t *t, u32 ph, u32 ih, i32 x, i32 dx, q31 *o) {   // and another's, x of it
+    ph += ih; const int16_t *pp = t + (ph >> (32 - LG));                                            // (stepping dx a sample)
+    for (int n = BLOCK; n; --n) {
+        const i32 b0 = pp[0], b1 = pp[1], f = (i32)((ph << LG) >> 17), ya = *o;
+        ph += ih; pp = t + (ph >> (32 - LG)); x += dx;
+        const i32 yb = b0 + L16(b1 - b0, f);
+        *o++ = ya + L16(yb - ya, x);
+    }
+    return ph - ih;
+}
+template <int LG> NOINL u32 additive_xfg(const int16_t *t, u32 ph, u32 ih, i32 x, q31 g, q31 *o) {   // additive_xf, x and the
+    ph += ih; const int16_t *pp = t + (ph >> (32 - LG));                                             // level g held, at the level
+    for (int n = BLOCK; n; --n) {
+        const i32 b0 = pp[0], b1 = pp[1], f = (i32)((ph << LG) >> 17), ya = *o;
+        ph += ih; pp = t + (ph >> (32 - LG));
+        const i32 yb = b0 + L16(b1 - b0, f);
+        *o++ = mul((ya + L16(yb - ya, x)) << 15, g) << 4;
+    }
+    return ph - ih;
+}
+template <int LG> NOINL ALIGN32 u32 additive_xf2(const int16_t *ta, const int16_t *tb, u32 ph, u32 ih, i32 x, q31 *o) {
+    // (additive_rd then additive_xf in one pass: both tables one size, so one index and one fraction)
+    const int d = (int)(tb - ta);
+    ph += ih; const int16_t *pa = ta + (ph >> (32 - LG));
+    for (int n = BLOCK; n; --n) {
+        const int16_t *pb = pa + d;
+        const i32 a0 = pa[0], a1 = pa[1], b0 = pb[0], b1 = pb[1], f = (i32)((ph << LG) >> 17);
+        ph += ih; pa = ta + (ph >> (32 - LG)); x += ADDITIVE_DX;
+        const i32 ya = a0 + L16(a1 - a0, f), yb = b0 + L16(b1 - b0, f);
+        *o++ = ya + L16(yb - ya, x);
+    }
+    return ph - ih;
+}
+NOINL u32 additive_play2v(const int16_t *ta, const int16_t *tb, u32 ph, u32 ih, i32 x, int LG, int LB, q31 *o) {
     ph += ih; const int16_t *pa = ta + (ph >> (32 - LG)), *pb = tb + (ph >> (32 - LB));
-    for (int n = HB; n; --n) {
+    for (int n = BLOCK; n; --n) {
         const i32 a0 = pa[0], a1 = pa[1], b0 = pb[0], b1 = pb[1], f = (i32)((ph << LG) >> 17), h = (i32)((ph << LB) >> 17);
-        ph += ih; pa = ta + (ph >> (32 - LG)); pb = tb + (ph >> (32 - LB)); x += dx;
-        const i32 ya = a0 + (((a1 - a0) * f) >> 15), yb = b0 + (((b1 - b0) * h) >> 15), y = ya + (((yb - ya) * x) >> 15);
-        ADDITIVE_OUT(y)
+        ph += ih; pa = ta + (ph >> (32 - LG)); pb = tb + (ph >> (32 - LB)); x += ADDITIVE_DX;
+        const i32 ya = a0 + L16(a1 - a0, f), yb = b0 + L16(b1 - b0, h);
+        *o++ = ya + L16(yb - ya, x);
     }
-    gr->v = g;
     return ph - ih;
 }
-// The reese's second read (ph2, a step i2 every two samples) added at its own level (the level times its share; the reads played
-// at the level times the rest): a point each two samples, from where the last block ended (gr its level there, gd2 its step a
-// point), the even samples halfway between, so the mix of the two reads at the level, without a pass over the block between.
-// One table (additive_rza1), or crossfaded as the first (from x, a step dr a point: its points first, additive_rz2 or additive_rzv,
-// then added, additive_rzadd).
-template <int LG> NOINL void additive_rza1(const int16_t *t, u32 *ph2, u32 i2, q31 gr, q31 gd2, q31 *o) {
-    u32 q = *ph2; const int16_t *pp = t + (q >> (32 - LG));
-    i32 a0 = pp[0], a1 = pp[1], f = (i32)((q << LG) >> 17);
-    q += i2; pp = t + (q >> (32 - LG));
-    i32 c0 = mul((a0 + (((a1 - a0) * f) >> 15)) << 15, gr) << 3;
-    for (int j = HB / 2; j; --j) {
-        a0 = pp[0]; a1 = pp[1]; f = (i32)((q << LG) >> 17);
-        q += i2; pp = t + (q >> (32 - LG)); gr += gd2;
-        const i32 c1 = mul((a0 + (((a1 - a0) * f) >> 15)) << 15, gr) << 3;
-        o[0] += (c0 >> 1) + (c1 >> 1); o[1] += c1; o += 2; c0 = c1;
-    }
-    *ph2 = q - i2;
+// The crossfaded reads (o) at the level (g, its ramp); with the reese, its second read (c, crossfaded the same way, at its share
+// over the rest's: the ratio r0 at the block's start to r1 at its end, Q15) added before it. (Each table's peak is 30000 at most,
+// so the two together fit, shifted 14.)
+template <bool R> NOINL ALIGN32 void additive_mix(q31 *o, Ramp *gm, const i32 *c, i32 r0, i32 r1) {
+    q31 g = gm->v; const q31 gd = gm->d;
+    if (!R) { for (int n = BLOCK; n; --n) { g += gd; *o = mul(*o << 15, g) << 4; ++o; } gm->v = g; return; }
+    const i32 dr = (r1 - r0) >> 6;                            // (BLOCK samples)
+    for (int n = BLOCK; n; --n) { g += gd; *o = mul((*o + L16(*c++, r0)) << 14, g) << 5; ++o; r0 += dr; }
+    gm->v = g;
 }
-template <int LG> NOINL void additive_rz2(const int16_t *ta, const int16_t *tb, u32 *ph2, u32 i2, i32 x, i32 dr, i32 *c) {
-    u32 q = *ph2, i0 = q >> (32 - LG);
-    for (int j = HB / 2 + 1; j; --j) {
-        const int16_t *pa = ta + i0, *pb = tb + i0;
-        const i32 f = (i32)((q << LG) >> 17);
-        q += i2; i0 = q >> (32 - LG);
-        const i32 a0 = pa[0], b0 = pb[0];
-        const i32 ya = a0 + (((pa[1] - a0) * f) >> 15), yb = b0 + (((pb[1] - b0) * f) >> 15);
-        *c++ = ya + (((yb - ya) * x) >> 15); x += dr;
-    }
-    *ph2 = q - i2;
-}
-NOINL void additive_rzv(const int16_t *ta, const int16_t *tb, u32 *ph2, u32 i2, i32 x, i32 dr, int LG, int LB, i32 *c) {
+// The reese's second read (ph2, a step i2 a sample), every sample, as the first is (read less often, its harmonics past half that
+// rate folded back down: tones off the note's, a low one under it). One table: the first read, then the second mixed in at its
+// share (additive_rd, additive_xf: from the last block's share to this one's over the block), at the level; or, during the bite,
+// added at its own level (additive_add1: gr, a step gd a sample). Crossfading: crossfaded as the first is, then additive_mix.
+template <int LG> NOINL void additive_add1(const int16_t *t, u32 *ph2, u32 i2, q31 gr, q31 gd, q31 *o) {
     u32 q = *ph2;
-    for (int j = HB / 2 + 1; j; --j) { i32 y; ADDITIVE_RDV(ta, tb, q, x, y); *c++ = y; q += i2; x += dr; }
-    *ph2 = q - i2;
-}
-NOINL void additive_rzadd(const i32 *c, q31 gr, q31 gd2, q31 *o) {
-    i32 c0 = mul(c[0] << 15, gr) << 3;
-    for (int j = 1; j <= HB / 2; ++j) { gr += gd2; const i32 c1 = mul(c[j] << 15, gr) << 3; o[0] += (c0 >> 1) + (c1 >> 1); o[1] += c1; o += 2; c0 = c1; }
+    for (int n = BLOCK; n; --n) { q += i2; i32 y; ADDITIVE_RD1(t, q, y); gr += gd; *o++ += mul(y << 15, gr) << 4; }
+    *ph2 = q;
 }
 // tone's bite (its upper half): each note opens through a comb made of the sound itself, the table read again a fraction of a
 // cycle ahead and mixed in, so the harmonics where the two reads cancel dip: the fraction shrinks to nothing, sending the dips up
@@ -595,96 +608,197 @@ static void additive_bite_start(Additive *s, q31 tone) {
                                                               // dip near harmonic 4 .. 2
     s->bk = u > (Q1 >> 2) ? QF(0.22) + mul(u, QF(0.18)) : mul(u << 2, QF(0.22) + mul(u, QF(0.18)));   // its share: 0.22 .. 0.4
 }
-template <int LG> NOINL void additive_bite(Additive *s, const int16_t *t, u32 ph, u32 ih, q31 g, q31 gd, q31 *o) {
+static void additive_bite_at(Additive *s, u32 ph, u32 ih, i32 rr, u32 *q, u32 *iq, i32 *m0, i32 *dm) {
+    // (its second read from q, a step iq a sample, its share from m0, a step dm a sample: mixed in as additive_xf does, before the
+    // level; with the reese, at the level times the rest of its share, so its share over that, rr)
     const q31 bq = s->bq, e0 = s->bt * bq, e1 = e0 - bq;       // 1 .. 0 over the bite: this block's start and end
     const u32 l0 = (u32)mul(s->bD, sq(e0)) << 1, l1 = (u32)mul(s->bD, sq(e1)) << 1;   // the lead (u32 turns), falling as e^2
-    const i32 dl = (i32)(l1 - l0) >> 5;                       // (a sample, HB 32)
-    const i32 m0 = mul(s->bk, e0) >> 16, m1 = mul(s->bk, e1) >> 16;   // the share (Q15), falling as e
-    i32 mq = m0 << 5; const i32 dmq = m1 - m0;                // (Q20, a step a sample)
-    u32 q = ph + l0;
-    for (int n = HB; n; --n) {
-        ph += ih; q += ih + dl;
-        i32 y1, y2; ADDITIVE_RD1(t, ph, y1); ADDITIVE_RD1(t, q, y2);
-        g += gd;
-        *o++ += mul((y2 - y1) * (mq >> 5), g) << 3;           // (the second read's share in, the first's out)
-        mq += dmq;
-    }
+    i32 a = mul(s->bk, e0) >> 16, b = mul(s->bk, e1) >> 16;   // the share (Q15), falling as e
+    a += L16(a, rr); b += L16(b, rr);
+    *q = ph + l0; *iq = ih + ((i32)(l1 - l0) >> 6);           // (BLOCK 64)
+    *m0 = a; *dm = (b - a) >> 6;
     --s->bt;
 }
+typedef struct {                                          // each table size's own loops
+    u32 (*play1)(const int16_t *, u32, u32, Ramp *, q31 *);
+    u32 (*rd)(const int16_t *, u32, u32, q31 *);
+    u32 (*xf)(const int16_t *, u32, u32, i32, i32, q31 *);
+    u32 (*xfg)(const int16_t *, u32, u32, i32, q31, q31 *);
+    void (*add1)(const int16_t *, u32 *, u32, q31, q31, q31 *);
+    u32 (*xf2)(const int16_t *, const int16_t *, u32, u32, i32, q31 *);
+} AdditiveFns;
+static const AdditiveFns ADDITIVE_FNS[3] = {
+    { additive_play1<8>, additive_rd<8>, additive_xf<8>, additive_xfg<8>, additive_add1<8>, additive_xf2<8> },
+    { additive_play1<9>, additive_rd<9>, additive_xf<9>, additive_xfg<9>, additive_add1<9>, additive_xf2<9> },
+    { additive_play1<10>, additive_rd<10>, additive_xf<10>, additive_xfg<10>, additive_add1<10>, additive_xf2<10> },
+};
 // The build, as jobs: each a chunk (i of n) of one step. A round's plan gives each block its jobs (a table of 512 points takes
 // ADDITIVE_ROUND blocks); the note's first table has a plan of its own, silent and so with more to each block.
-enum { BJ_END, BJ_SET, BJ_BND, BJ_PART, BJ_FILL1, BJ_FILL2, BJ_PRE, BJ_R4A, BJ_R4B, BJ_R4C, BJ_R2, BJ_OUT };
+enum { BJ_END, BJ_SET, BJ_BND, BJ_PART, BJ_FILL1, BJ_FILL2, BJ_PRE, BJ_R4A, BJ_R4B, BJ_R4C, BJ_R4D, BJ_R2, BJ_OUT };
 typedef struct { uint16_t op, f0, f1; } AdditiveJob;       // f0 .. f1: its share of the step, out of 256
 #define BJ(o, i, n) { BJ_##o, 256 * (i) / (n), 256 * ((i) + 1) / (n) }
 #define BJ_NONE { BJ_END, 0, 0 }
 #define ADDITIVE_JOBS 4
+static const AdditiveJob ADDITIVE_PLAN10[ADDITIVE_ROUND][ADDITIVE_JOBS] = {   // (a 1024-point table: PLAN9's rows, each twice the work; the
+                                                                              // last radix-4 pass, R4D, where PLAN9 has its radix-2)
+    { { BJ_SET, 0, 256 }, { BJ_BND, 0, 256 }, BJ_NONE },
+    { { BJ_PART, 0, 27 }, BJ_NONE },
+    { { BJ_PART, 27, 49 }, BJ_NONE },
+    { { BJ_PART, 49, 71 }, BJ_NONE },
+    { { BJ_PART, 71, 93 }, BJ_NONE },
+    { { BJ_PART, 93, 115 }, BJ_NONE },
+    { { BJ_PART, 115, 137 }, BJ_NONE },
+    { { BJ_PART, 137, 159 }, BJ_NONE },
+    { { BJ_PART, 159, 181 }, BJ_NONE },
+    { { BJ_PART, 181, 201 }, BJ_NONE },
+    { { BJ_PART, 201, 219 }, BJ_NONE },
+    { { BJ_PART, 219, 237 }, BJ_NONE },
+    { { BJ_PART, 237, 256 }, BJ_NONE },
+    { { BJ_FILL1, 0, 256 }, { BJ_FILL2, 0, 256 }, BJ_NONE },
+    { { BJ_PRE, 0, 36 }, BJ_NONE },
+    { { BJ_PRE, 36, 80 }, BJ_NONE },
+    { { BJ_PRE, 80, 124 }, BJ_NONE },
+    { { BJ_PRE, 124, 168 }, BJ_NONE },
+    { { BJ_PRE, 168, 212 }, BJ_NONE },
+    { { BJ_PRE, 212, 256 }, BJ_NONE },
+    { { BJ_R4A, 0, 256 }, BJ_NONE },
+    { { BJ_R4B, 0, 128 }, BJ_NONE },
+    { { BJ_R4B, 128, 256 }, BJ_NONE },
+    { { BJ_R4C, 0, 128 }, BJ_NONE },
+    { { BJ_R4C, 128, 256 }, BJ_NONE },
+    { { BJ_R4D, 0, 128 }, BJ_NONE },
+    { { BJ_R4D, 128, 256 }, BJ_NONE },
+    { { BJ_OUT, 0, 28 }, BJ_NONE },
+    { { BJ_OUT, 28, 57 }, BJ_NONE },
+    { { BJ_OUT, 57, 85 }, BJ_NONE },
+    { { BJ_OUT, 85, 114 }, BJ_NONE },
+    { { BJ_OUT, 114, 154 }, BJ_NONE },
+    { { BJ_OUT, 154, 205 }, BJ_NONE },
+    { { BJ_OUT, 205, 256 }, BJ_NONE },
+};
 static const AdditiveJob ADDITIVE_PLAN9[ADDITIVE_ROUND][ADDITIVE_JOBS] = {
-    { { BJ_SET, 0, 256 }, BJ_NONE }, { { BJ_BND, 0, 256 }, BJ_NONE }, { { BJ_PART, 0, 12 }, BJ_NONE },
-    { { BJ_PART, 12, 27 }, BJ_NONE }, { { BJ_PART, 27, 38 }, BJ_NONE }, { { BJ_PART, 38, 49 }, BJ_NONE },
-    { { BJ_PART, 49, 60 }, BJ_NONE }, { { BJ_PART, 60, 71 }, BJ_NONE }, { { BJ_PART, 71, 82 }, BJ_NONE },
-    { { BJ_PART, 82, 93 }, BJ_NONE }, { { BJ_PART, 93, 104 }, BJ_NONE }, { { BJ_PART, 104, 115 }, BJ_NONE },
-    { { BJ_PART, 115, 126 }, BJ_NONE }, { { BJ_PART, 126, 137 }, BJ_NONE }, { { BJ_PART, 137, 148 }, BJ_NONE },
-    { { BJ_PART, 148, 159 }, BJ_NONE }, { { BJ_PART, 159, 170 }, BJ_NONE }, { { BJ_PART, 170, 181 }, BJ_NONE },
-    { { BJ_PART, 181, 192 }, BJ_NONE }, { { BJ_PART, 192, 201 }, BJ_NONE }, { { BJ_PART, 201, 210 }, BJ_NONE },
-    { { BJ_PART, 210, 219 }, BJ_NONE }, { { BJ_PART, 219, 228 }, BJ_NONE }, { { BJ_PART, 228, 237 }, BJ_NONE },
-    { { BJ_PART, 237, 246 }, BJ_NONE }, { { BJ_PART, 246, 256 }, BJ_NONE }, { { BJ_FILL1, 0, 256 }, BJ_NONE },
-    { { BJ_FILL2, 0, 256 }, BJ_NONE }, { { BJ_PRE, 0, 12 }, BJ_NONE }, { { BJ_PRE, 12, 33 }, BJ_NONE },
-    { { BJ_PRE, 33, 54 }, BJ_NONE }, { { BJ_PRE, 54, 75 }, BJ_NONE }, { { BJ_PRE, 75, 97 }, BJ_NONE },
-    { { BJ_PRE, 97, 118 }, BJ_NONE }, { { BJ_PRE, 118, 139 }, BJ_NONE }, { { BJ_PRE, 139, 160 }, BJ_NONE },
-    { { BJ_PRE, 160, 184 }, BJ_NONE }, { { BJ_PRE, 184, 208 }, BJ_NONE }, { { BJ_PRE, 208, 232 }, BJ_NONE },
-    { { BJ_PRE, 232, 256 }, BJ_NONE }, { { BJ_R4A, 0, 128 }, BJ_NONE }, { { BJ_R4A, 128, 256 }, BJ_NONE },
-    { { BJ_R4B, 0, 64 }, BJ_NONE }, { { BJ_R4B, 64, 128 }, BJ_NONE }, { { BJ_R4B, 128, 192 }, BJ_NONE },
-    { { BJ_R4B, 192, 256 }, BJ_NONE }, { { BJ_R4C, 0, 64 }, BJ_NONE }, { { BJ_R4C, 64, 128 }, BJ_NONE },
-    { { BJ_R4C, 128, 192 }, BJ_NONE }, { { BJ_R4C, 192, 256 }, BJ_NONE }, { { BJ_R2, 0, 86 }, BJ_NONE },
-    { { BJ_R2, 86, 171 }, BJ_NONE }, { { BJ_R2, 171, 256 }, BJ_NONE }, { { BJ_OUT, 0, 16 }, BJ_NONE },
-    { { BJ_OUT, 16, 32 }, BJ_NONE }, { { BJ_OUT, 32, 48 }, BJ_NONE }, { { BJ_OUT, 48, 64 }, BJ_NONE },
-    { { BJ_OUT, 64, 80 }, BJ_NONE }, { { BJ_OUT, 80, 96 }, BJ_NONE }, { { BJ_OUT, 96, 112 }, BJ_NONE },
-    { { BJ_OUT, 112, 124 }, BJ_NONE }, { { BJ_OUT, 124, 136 }, BJ_NONE }, { { BJ_OUT, 136, 160 }, BJ_NONE },
-    { { BJ_OUT, 160, 184 }, BJ_NONE }, { { BJ_OUT, 184, 208 }, BJ_NONE }, { { BJ_OUT, 208, 232 }, BJ_NONE },
-    { { BJ_OUT, 232, 256 }, BJ_NONE }, { BJ_NONE },
+    { { BJ_SET, 0, 256 }, { BJ_BND, 0, 256 }, BJ_NONE },
+    { { BJ_PART, 0, 27 }, BJ_NONE },
+    { { BJ_PART, 27, 49 }, BJ_NONE },
+    { { BJ_PART, 49, 71 }, BJ_NONE },
+    { { BJ_PART, 71, 93 }, BJ_NONE },
+    { { BJ_PART, 93, 115 }, BJ_NONE },
+    { { BJ_PART, 115, 137 }, BJ_NONE },
+    { { BJ_PART, 137, 159 }, BJ_NONE },
+    { { BJ_PART, 159, 181 }, BJ_NONE },
+    { { BJ_PART, 181, 201 }, BJ_NONE },
+    { { BJ_PART, 201, 219 }, BJ_NONE },
+    { { BJ_PART, 219, 237 }, BJ_NONE },
+    { { BJ_PART, 237, 256 }, BJ_NONE },
+    { { BJ_FILL1, 0, 256 }, { BJ_FILL2, 0, 256 }, BJ_NONE },
+    { { BJ_PRE, 0, 36 }, BJ_NONE },
+    { { BJ_PRE, 36, 80 }, BJ_NONE },
+    { { BJ_PRE, 80, 124 }, BJ_NONE },
+    { { BJ_PRE, 124, 168 }, BJ_NONE },
+    { { BJ_PRE, 168, 212 }, BJ_NONE },
+    { { BJ_PRE, 212, 256 }, BJ_NONE },
+    { { BJ_R4A, 0, 256 }, BJ_NONE },
+    { { BJ_R4B, 0, 128 }, BJ_NONE },
+    { { BJ_R4B, 128, 256 }, BJ_NONE },
+    { { BJ_R4C, 0, 128 }, BJ_NONE },
+    { { BJ_R4C, 128, 256 }, BJ_NONE },
+    { { BJ_R2, 0, 171 }, BJ_NONE },
+    { { BJ_R2, 171, 256 }, { BJ_OUT, 0, 14 }, BJ_NONE },
+    { { BJ_OUT, 14, 43 }, BJ_NONE },
+    { { BJ_OUT, 43, 71 }, BJ_NONE },
+    { { BJ_OUT, 71, 100 }, BJ_NONE },
+    { { BJ_OUT, 100, 128 }, BJ_NONE },
+    { { BJ_OUT, 128, 171 }, BJ_NONE },
+    { { BJ_OUT, 171, 213 }, BJ_NONE },
+    { { BJ_OUT, 213, 256 }, BJ_NONE },
 };
 static const AdditiveJob ADDITIVE_PLAN8[ADDITIVE_ROUND][ADDITIVE_JOBS] = {
-    { { BJ_SET, 0, 256 }, BJ_NONE }, { { BJ_BND, 0, 256 }, BJ_NONE }, { { BJ_PART, 0, 21 }, BJ_NONE },
-    { { BJ_PART, 21, 43 }, BJ_NONE }, { { BJ_PART, 43, 64 }, BJ_NONE }, { { BJ_PART, 64, 85 }, BJ_NONE },
-    { { BJ_PART, 85, 107 }, BJ_NONE }, { { BJ_PART, 107, 128 }, BJ_NONE }, { { BJ_PART, 128, 149 }, BJ_NONE },
-    { { BJ_PART, 149, 171 }, BJ_NONE }, { { BJ_PART, 171, 192 }, BJ_NONE }, { { BJ_PART, 192, 213 }, BJ_NONE },
-    { { BJ_PART, 213, 235 }, BJ_NONE }, { { BJ_PART, 235, 256 }, BJ_NONE }, { { BJ_FILL1, 0, 256 }, BJ_NONE },
-    { { BJ_FILL2, 0, 256 }, BJ_NONE }, { { BJ_PRE, 0, 16 }, BJ_NONE }, { { BJ_PRE, 16, 32 }, BJ_NONE },
-    { { BJ_PRE, 32, 64 }, BJ_NONE }, { { BJ_PRE, 64, 96 }, BJ_NONE }, { { BJ_PRE, 96, 128 }, BJ_NONE },
-    { { BJ_PRE, 128, 160 }, BJ_NONE }, { { BJ_PRE, 160, 192 }, BJ_NONE }, { { BJ_PRE, 192, 224 }, BJ_NONE },
-    { { BJ_PRE, 224, 256 }, BJ_NONE }, { { BJ_R4A, 0, 86 }, BJ_NONE }, { { BJ_R4A, 86, 171 }, BJ_NONE },
-    { { BJ_R4A, 171, 256 }, BJ_NONE }, { { BJ_R4B, 0, 86 }, BJ_NONE }, { { BJ_R4B, 86, 171 }, BJ_NONE },
-    { { BJ_R4B, 171, 256 }, BJ_NONE }, { { BJ_R4C, 0, 86 }, BJ_NONE }, { { BJ_R4C, 86, 171 }, BJ_NONE },
-    { { BJ_R4C, 171, 256 }, BJ_NONE }, { { BJ_OUT, 0, 16 }, BJ_NONE }, { { BJ_OUT, 16, 32 }, BJ_NONE },
-    { { BJ_OUT, 32, 48 }, BJ_NONE }, { { BJ_OUT, 48, 64 }, BJ_NONE }, { { BJ_OUT, 64, 80 }, BJ_NONE },
-    { { BJ_OUT, 80, 96 }, BJ_NONE }, { { BJ_OUT, 96, 112 }, BJ_NONE }, { { BJ_OUT, 112, 128 }, BJ_NONE },
-    { { BJ_OUT, 128, 160 }, BJ_NONE }, { { BJ_OUT, 160, 192 }, BJ_NONE }, { { BJ_OUT, 192, 224 }, BJ_NONE },
-    { { BJ_OUT, 224, 256 }, BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE },
-    { BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE },
-    { BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE }, { BJ_NONE },
-};
-#define ADDITIVE_WARM 13                // (the note sounds from block 14, 18.9 ms)
-static const AdditiveJob ADDITIVE_WARM9[13][ADDITIVE_JOBS] = {
-    { { BJ_SET, 0, 256 }, { BJ_BND, 0, 256 }, BJ_NONE }, { { BJ_PART, 0, 64 }, BJ_NONE }, { { BJ_PART, 64, 128 }, BJ_NONE },
-    { { BJ_PART, 128, 184 }, BJ_NONE }, { { BJ_PART, 184, 232 }, BJ_NONE },
-    { { BJ_PART, 232, 256 }, { BJ_FILL1, 0, 256 }, { BJ_FILL2, 0, 256 }, BJ_NONE }, { { BJ_PRE, 0, 128 }, BJ_NONE },
-    { { BJ_PRE, 128, 256 }, BJ_NONE }, { { BJ_R4A, 0, 256 }, { BJ_R4B, 0, 128 }, BJ_NONE },
-    { { BJ_R4B, 128, 256 }, { BJ_R4C, 0, 128 }, BJ_NONE }, { { BJ_R4C, 128, 256 }, { BJ_R2, 0, 224 }, BJ_NONE },
-    { { BJ_R2, 224, 256 }, { BJ_OUT, 0, 96 }, BJ_NONE }, { { BJ_OUT, 96, 256 }, BJ_NONE },
-};
-static const AdditiveJob ADDITIVE_WARM8[13][ADDITIVE_JOBS] = {
-    { { BJ_SET, 0, 256 }, { BJ_BND, 0, 256 }, BJ_NONE }, { { BJ_PART, 0, 128 }, BJ_NONE }, { { BJ_PART, 128, 256 }, BJ_NONE },
-    { { BJ_FILL1, 0, 256 }, { BJ_FILL2, 0, 256 }, BJ_NONE }, { { BJ_PRE, 0, 128 }, BJ_NONE }, { { BJ_PRE, 128, 256 }, BJ_NONE },
-    { { BJ_R4A, 0, 256 }, { BJ_R4B, 0, 128 }, BJ_NONE }, { { BJ_R4B, 128, 256 }, { BJ_R4C, 0, 128 }, BJ_NONE },
-    { { BJ_R4C, 128, 256 }, BJ_NONE }, { { BJ_OUT, 0, 128 }, BJ_NONE }, { { BJ_OUT, 128, 256 }, BJ_NONE }, { BJ_NONE },
+    { { BJ_SET, 0, 256 }, { BJ_BND, 0, 256 }, BJ_NONE },
+    { { BJ_PART, 0, 43 }, BJ_NONE },
+    { { BJ_PART, 43, 85 }, BJ_NONE },
+    { { BJ_PART, 85, 128 }, BJ_NONE },
+    { { BJ_PART, 128, 171 }, BJ_NONE },
+    { { BJ_PART, 171, 213 }, BJ_NONE },
+    { { BJ_PART, 213, 256 }, BJ_NONE },
+    { { BJ_FILL1, 0, 256 }, { BJ_FILL2, 0, 256 }, BJ_NONE },
+    { { BJ_PRE, 0, 32 }, BJ_NONE },
+    { { BJ_PRE, 32, 96 }, BJ_NONE },
+    { { BJ_PRE, 96, 160 }, BJ_NONE },
+    { { BJ_PRE, 160, 224 }, BJ_NONE },
+    { { BJ_PRE, 224, 256 }, { BJ_R4A, 0, 86 }, BJ_NONE },
+    { { BJ_R4A, 86, 256 }, BJ_NONE },
+    { { BJ_R4B, 0, 171 }, BJ_NONE },
+    { { BJ_R4B, 171, 256 }, { BJ_R4C, 0, 86 }, BJ_NONE },
+    { { BJ_R4C, 86, 256 }, BJ_NONE },
+    { { BJ_OUT, 0, 32 }, BJ_NONE },
+    { { BJ_OUT, 32, 64 }, BJ_NONE },
+    { { BJ_OUT, 64, 96 }, BJ_NONE },
+    { { BJ_OUT, 96, 128 }, BJ_NONE },
+    { { BJ_OUT, 128, 192 }, BJ_NONE },
+    { { BJ_OUT, 192, 256 }, BJ_NONE },
+    { BJ_NONE },
+    { BJ_NONE },
+    { BJ_NONE },
+    { BJ_NONE },
+    { BJ_NONE },
+    { BJ_NONE },
+    { BJ_NONE },
+    { BJ_NONE },
+    { BJ_NONE },
+    { BJ_NONE },
     { BJ_NONE },
 };
+#define ADDITIVE_WARM 10                // (the note sounds from block 11, 14.5 ms)
+#define ADDITIVE_WARM10_N 14
+static const AdditiveJob ADDITIVE_WARM10[ADDITIVE_WARM10_N][ADDITIVE_JOBS] = {
+    { { BJ_SET, 0, 256 }, { BJ_BND, 0, 256 }, BJ_NONE },
+    { { BJ_PART, 0, 89 }, BJ_NONE },
+    { { BJ_PART, 89, 186 }, BJ_NONE },
+    { { BJ_PART, 186, 256 }, { BJ_FILL1, 0, 256 }, BJ_NONE },
+    { { BJ_FILL2, 0, 256 }, { BJ_PRE, 0, 40 }, BJ_NONE },
+    { { BJ_PRE, 40, 132 }, BJ_NONE },
+    { { BJ_PRE, 132, 211 }, BJ_NONE },
+    { { BJ_PRE, 211, 256 }, { BJ_R4A, 0, 152 }, BJ_NONE },
+    { { BJ_R4A, 152, 256 }, { BJ_R4B, 0, 148 }, BJ_NONE },
+    { { BJ_R4B, 148, 256 }, { BJ_R4C, 0, 96 }, BJ_NONE },
+    { { BJ_R4C, 96, 256 }, { BJ_R4D, 0, 84 }, BJ_NONE },
+    { { BJ_R4D, 84, 256 }, { BJ_OUT, 0, 12 }, BJ_NONE },
+    { { BJ_OUT, 12, 99 }, BJ_NONE },
+    { { BJ_OUT, 99, 256 }, BJ_NONE },
+};
+static const AdditiveJob ADDITIVE_WARM9[ADDITIVE_WARM][ADDITIVE_JOBS] = {
+    { { BJ_SET, 0, 256 }, { BJ_BND, 0, 256 }, BJ_NONE },
+    { { BJ_PART, 0, 134 }, BJ_NONE },
+    { { BJ_PART, 134, 256 }, { BJ_FILL1, 0, 256 }, BJ_NONE },
+    { { BJ_FILL2, 0, 256 }, { BJ_PRE, 0, 55 }, BJ_NONE },
+    { { BJ_PRE, 55, 190 }, BJ_NONE },
+    { { BJ_PRE, 190, 256 }, { BJ_R4A, 0, 232 }, BJ_NONE },
+    { { BJ_R4A, 232, 256 }, { BJ_R4B, 0, 256 }, { BJ_R4C, 0, 40 }, BJ_NONE },
+    { { BJ_R4C, 40, 256 }, { BJ_R2, 0, 136 }, BJ_NONE },
+    { { BJ_R2, 136, 256 }, { BJ_OUT, 0, 103 }, BJ_NONE },
+    { { BJ_OUT, 103, 256 }, BJ_NONE },
+};
+static const AdditiveJob ADDITIVE_WARM8[ADDITIVE_WARM][ADDITIVE_JOBS] = {
+    { { BJ_SET, 0, 256 }, { BJ_BND, 0, 256 }, BJ_NONE },
+    { { BJ_PART, 0, 128 }, BJ_NONE },
+    { { BJ_PART, 128, 256 }, { BJ_FILL1, 0, 256 }, BJ_NONE },
+    { { BJ_FILL2, 0, 256 }, { BJ_PRE, 0, 32 }, BJ_NONE },
+    { { BJ_PRE, 32, 132 }, BJ_NONE },
+    { { BJ_PRE, 132, 256 }, { BJ_R4A, 0, 16 }, BJ_NONE },
+    { { BJ_R4A, 16, 256 }, { BJ_R4B, 0, 168 }, BJ_NONE },
+    { { BJ_R4B, 168, 256 }, { BJ_R4C, 0, 256 }, { BJ_OUT, 0, 7 }, BJ_NONE },
+    { { BJ_OUT, 7, 83 }, BJ_NONE },
+    { { BJ_OUT, 83, 256 }, BJ_NONE },
+};
 INL int bj_at(int T, int f) { return (T * f) >> 8; }     // where a share f of T starts
-NOINL void additive_job(Additive *s, const q31 *p, u32 inc, const AdditiveJob *j) {
+NOINL ALIGN32 void additive_job(Additive *s, const q31 *p, u32 inc, const AdditiveJob *j) {
     const int f0 = j->f0, f1 = j->f1, lg = s->set.lg, H = 1 << (lg - 2), K = s->set.K;
     switch (j->op) {
-    case BJ_SET:
-        additive_set(s, p, inc);
+    case BJ_SET:                                              // (the knobs and the note as they were: the same settings)
+        if (p[0] != s->sp[0] || p[1] != s->sp[1] || p[2] != s->sp[2] || p[3] != s->sp[3] || s->nx != s->px || s->rise) {
+            additive_set(s, p, inc);
+            s->sp[0] = p[0]; s->sp[1] = p[1]; s->sp[2] = p[2]; s->sp[3] = p[3];
+        }
         s->skip = !s->warm && additive_same(&s->set, &s->tset[s->ib]) && additive_same(&s->tset[s->ia], &s->tset[s->ib]);
         break;
     case BJ_BND: additive_bounds(s); break;
@@ -695,129 +809,171 @@ NOINL void additive_job(Additive *s, const q31 *p, u32 inc, const AdditiveJob *j
     case BJ_R4A: fft_r4<0>(s->ri, bj_at(H / 4, f0), bj_at(H / 4, f1)); break;
     case BJ_R4B: fft_r4<2>(s->ri, bj_at(H / 4, f0), bj_at(H / 4, f1)); break;
     case BJ_R4C: fft_r4<4>(s->ri, bj_at(H / 4, f0), bj_at(H / 4, f1)); break;
+    case BJ_R4D: fft_r4<6>(s->ri, bj_at(H / 4, f0), bj_at(H / 4, f1)); break;
     case BJ_R2: if (lg == 9) fft_r2last(s->ri, bj_at(64, f0), bj_at(64, f1)); break;
     case BJ_OUT:
         additive_out(s, s->tab[s->ic], bj_at(H, f0), bj_at(H, f1));
-        if (f1 == 256) { s->hr[s->ic] = (i32)((30000u << 14) / (u32)s->pk); s->lg[s->ic] = lg; s->tset[s->ic] = s->set; }
+        if (f1 == 256) { s->hr[s->ic] = (i32)((15000u << 14) / (u32)s->pk); s->lg[s->ic] = lg; s->tset[s->ic] = s->set; }
         break;
     }
 }
 // A block's jobs (the plan chosen by the table's size, known once the first job, the settings, has run).
-NOINL void additive_jobs(Additive *s, const q31 *p, u32 inc, int st) {
-    for (int k = 0; k < ADDITIVE_JOBS; ++k) {
-        const AdditiveJob *j = s->warm ? (s->set.lg == 9 ? &ADDITIVE_WARM9[st][k] : &ADDITIVE_WARM8[st][k])
-                                    : (s->set.lg == 9 ? &ADDITIVE_PLAN9[st][k] : &ADDITIVE_PLAN8[st][k]);
+INL void additive_row(Additive *s, const q31 *p, u32 inc, int st) {   // a round's row: two jobs at most (the first may be the
+    for (int k = 0; k < 2; ++k) {                                       // settings, which may change the size, so the plan: the
+        const int lg = s->set.lg;                                       // second is the new plan's)
+        const AdditiveJob *j = lg == 10 ? &ADDITIVE_PLAN10[st][k] : lg == 9 ? &ADDITIVE_PLAN9[st][k] : &ADDITIVE_PLAN8[st][k];
         if (j->op == BJ_END) return;
         additive_job(s, p, inc, j);
     }
 }
+NOINL void additive_jobs(Additive *s, const q31 *p, u32 inc, int st) {
+    for (int k = 0; k < ADDITIVE_JOBS; ++k) {
+        const int lg = s->set.lg;
+        const AdditiveJob *j = s->warm ? (lg == 10 ? &ADDITIVE_WARM10[st][k] : lg == 9 ? &ADDITIVE_WARM9[st][k] : &ADDITIVE_WARM8[st][k])
+                                    : (lg == 10 ? &ADDITIVE_PLAN10[st][k] : lg == 9 ? &ADDITIVE_PLAN9[st][k] : &ADDITIVE_PLAN8[st][k]);
+        if (j->op == BJ_END) return;
+        additive_job(s, p, inc, j);
+    }
+}
+INL i32 additive_rr(i32 rq) {                                    // rq / (1 - rq), Q15 (under 1: rq is 1/2 at most)
+    const i32 r = (i32)(((u32)rq << 15) / (u32)(32768 - rq)); return r > 32767 ? 32767 : r; }
 INL i32 additive_rq(q31 ur) { return (ur > (Q1 >> 3) ? HALF : ur << 2) >> 16; }   // the reese's share, 0 .. 1/2 (Q15), by phase's upper half
-static void additive_render(Voice *v, const q31 *p, q31 *final) {
+// The note's first table, built over ADDITIVE_WARM blocks (silent), out of additive_full's way.
+NOINL void additive_warm(Voice *v, const q31 *p, u32 inc, i32 nx, q31 *final) {
     Additive *s = &v->u.additive;
-    q31 out[HB];                                              // played at the half rate
-    const i32 nx = note_log2inc(v->note);
-    u32 inc = exp2s(nx, 0);
-    s->nx = nx;
-    q31 lvl = QF(0.9 * 0.92 * 1.0593);                        // (0.92 the level velocity 0.8 gave before the OP-XY's own took it over;
-                                                              // +0.5 dB on 5 Dec 2026: its loudest peak, high growl and plasma low down, at 0.92)
     if (v->first) {                                           // the first table is built over ADDITIVE_WARM blocks (silent: so a note
-        s->nb = 0; s->stage = 0; s->warm = 1; s->px = nx;     // start costs no more than a block of a held note); the note sounds
+        s->stage = 0; s->warm = 1; s->px = nx; s->kq = 0;     // start costs no more than a block of a held note); the note sounds
         s->ia = 0; s->ib = 1; s->ic = 0;                      // from the block after
         s->set.lg = 9;                                        // (the first job, the settings, sets it)
+        s->sp[0] = -1;                                        // (and works them out)
+        s->stdy = 0;
     }
-    const int st = s->stage;
-    if (s->warm) {
-        additive_jobs(s, p, inc, st);
-        for (int n = 0; n < BLOCK; ++n) final[n] = 0;
-        if (st == ADDITIVE_WARM - 1) {                        // then both sides of the crossfade are it, the next one is built in table 1
-            s->ia = 0; s->ib = 0; s->ic = 1; s->warm = 0;
-            ramp_set(&s->g, 0);                               // it starts at the cycle's start and fades in over its first two
-            s->ph = (u32)0 - (inc << 6);                      // blocks: coming in at full, part way through a cycle, it thumped
-            s->fade = 2;                                      // at every note
-            s->ph2 = s->ph;                                   // (the reese's second read starts with it, the same at every note)
-            s->rq = additive_rq(upper_half(p[2]));            // (and at its share: it glides only when phase moves)
-            additive_bite_start(s, p[1]);
-        }
-        s->ph += inc << 6;
-        if (s->nb < 65536) s->nb++;
-        s->stage = st == ADDITIVE_WARM - 1 ? 0 : st + 1;
-        return;
+    int st = s->stage;
+    additive_jobs(s, p, inc, st);
+    for (int n = 0; n < BLOCK; ++n) final[n] = 0;
+    const int wl = (s->set.lg == 10 ? ADDITIVE_WARM10_N : ADDITIVE_WARM) - 1;   // (a 1024-point table takes longer)
+    if (st == wl) {                        // then both sides of the crossfade are it, the next one is built in table 1
+        s->ia = 0; s->ib = 0; s->ic = 1; s->warm = 0;
+        ramp_set(&s->g, 0);                               // it starts at the cycle's start and fades in over its first two
+        s->ph = (u32)0 - (inc << 6);                      // blocks: coming in at full, part way through a cycle, it thumped
+        s->fade = 2;                                      // at every note
+        s->ph2 = s->ph;                                   // (the reese's second read starts with it, the same at every note)
+        s->rq = additive_rq(upper_half(p[2]));            // (and at its share: it glides only when phase moves)
+        s->rr = additive_rr(s->rq);
+        additive_bite_start(s, p[1]);
     }
+    s->ph += inc << 6;
+    s->stage = st == wl ? 0 : st + 1;
+    s->vn = v->note; s->ih = inc;                             // (the note's step, kept)
+}
+NOINL ALIGN32 void additive_full(Voice *v, const q31 *p, q31 *final) {
+    Additive *s = &v->u.additive;
+    q31 *const out = final;                                   // played at the full rate (no half-band)
+    const i32 nx = note_log2inc(v->note);
+    const u32 inc = v->note == s->vn && !v->first ? s->ih : exp2s(nx, 0);   // (the note as it was: its step as it was)
+    s->nx = nx;
+    if (UNLIKELY(v->first | s->warm)) { additive_warm(v, p, inc, nx, final); return; }
+    const q31 lvl = QF(0.9 * 0.92 * 1.0593);                  // (0.92 the level velocity 0.8 gave before the OP-XY's own took it over;
+                                                              // +0.5 dB on 5 Dec 2026: its loudest peak, high growl and plasma low down, at 0.92)
+    int st = s->stage;
     // a round: a table built (its plan) while the last two crossfade, over ADDITIVE_ROUND blocks
     const int bite = s->bt;
-    if (!bite && (st == 0 || !s->skip)) {                     // (the same table again: nothing to build, nothing to fade;
-        additive_jobs(s, p, inc, st);                         // during the bite, the table holds)
-        if (st == 0) s->fast = s->rise && !s->skip && s->set.lg == 8;   // (rising: a 256-point table in half a round)
-        if (s->fast) additive_jobs(s, p, inc, st + 1);
+    const int held = s->skip && p[0] == s->sp[0] && p[1] == s->sp[1] && p[2] == s->sp[2] && p[3] == s->sp[3] && s->nx == s->px
+                     && !s->rise;                             // (one table playing, and the knobs and the note as they were: so
+    if (!bite && !held && (st == 0 || !s->skip)) {            // it stays; the same table again: nothing to build, nothing to fade;
+        additive_row(s, p, inc, st);                          // during the bite, the table holds)
     }
-    if (bite) s->fast = 0;
-    const int step = 1 + s->fast, last = st + step == ADDITIVE_ROUND;
+    const int last = st + 1 == ADDITIVE_ROUND;
     const int16_t *ta = s->tab[s->ia], *tb = s->tab[s->ib];
-    const u32 ih = inc << 1;                                  // the half rate's step
+    const u32 ih = inc;                                       // a sample's step
     // phase's upper half: the reese, a second read of the same tables detuned 0.3% to 3.5% above (eased in: (2 (v - 1/2))^2), its
     // share coming in to half by phase 68; it starts with the first at every note, and each harmonic beats at its own rate (k x the
     // detune x the note): locked to the note, slow and rolling low, quicker up the keyboard
     const q31 ur = upper_half(p[2]);
     i32 rq = additive_rq(ur);                                     // its share, Q15: at most 1/128 a block from the last block's, so
     const i32 rq0 = s->rq;                                        // a knob's step can't click (and ramped across the block, from
-    { const i32 d = rq - rq0; rq = rq0 + (d > 256 ? 256 : d < -256 ? -256 : d); s->rq = rq; }   // the last block's: stepped at its
+    { const i32 d = rq - rq0; rq = rq0 + (d > 256 ? 256 : d < -256 ? -256 : d); s->rq = rq; }
+    const i32 rr0 = s->rr;                                        // (its share over the rest's, the last block's)
+    if (UNLIKELY(rq != rq0)) s->rr = additive_rr(rq);   // the last block's: stepped at its
                                                                   // start, each read's level jumped, a crackle while phase turned)
     const u32 ih2 = ih + ((u32)mul((q31)(ih >> 1), QF(0.003) + mul(QF(0.032), ur)) << 1);   // (no 64-bit multiply on the Blackfin)
     {                                                         // the level: the tables are at half, so 2, up to 2.5 with the reese
         i32 f = 32768 + (rq >> 1), h = s->hr[s->ia] < s->hr[s->ib] ? s->hr[s->ia] : s->hr[s->ib];   // (two reads that beat lose
         if (f > h) f = h;                                     // some to it), but never past the tables' headroom (the peak at 30000)
         const q31 L = mul(lvl, (q31)((u32)f << 15));          // (f / 8, the output shifted 3)
-        if (s->fade) { --s->fade; ramp_to(&s->g, s->fade ? L >> 1 : L); } else ramp_to(&s->g, L);
+        if (UNLIKELY(s->fade)) { --s->fade; ramp_to(&s->g, s->fade ? L >> 1 : L); } else ramp_to(&s->g, L);
     }
     const u32 ph0 = s->ph;
     const int lga = s->lg[s->ia], lgb = s->skip ? lga : s->lg[s->ib];   // (each table's own size: they differ when a glide crossed
-    const int v1 = lga != lgb || step > 1;                    // ~139 Hz between their builds; and rising, the quick crossfade)
-    // the crossfade: from st / round to (st + 1) / round over the block, x out of 32768 (a step dx a sample at the half rate)
+    const int v1 = lga != lgb;                                // ~139 Hz between their builds)
+    // the crossfade: from st / round to (st + 1) / round over the block, x out of 32768 (ADDITIVE_DX a sample)
     const i32 x0 = (st * ((4 * 32768 + ADDITIVE_ROUND - 1) / ADDITIVE_ROUND)) >> 2;   // (st / round, no divide)
     if (s->skip) { tb = ta; }                                 // (one table: the crossfade between it and itself)
-    Ramp g = s->g; g.d <<= 1;                                 // (a block's ramp in HB)
-    const q31 g0 = g.v;
-    if (rq | rq0) {                                           // the reese: the reads at the level times the rest of its share,
-        u32 p2 = s->ph2;                                      // then its second read (at the quarter rate: its top past ~5 kHz
-        const q31 km = (q31)((u32)(32768 - rq) << 16), kr = (q31)((u32)rq << 16);   // isn't what beats) added at the level times
-        Ramp gm = { mul(g.v, km), mul(g.d, km) };            // its share, from the last block's end, crossfaded the same way
-        q31 gr = mul(g.v, kr), gd2 = mul(g.d, kr) << 1;
-        if (rq != rq0) {                                      // its share moving: each level from the last block's share at its
-            const q31 ge = g.v + g.d * HB, kr0 = (q31)((u32)rq0 << 16);   // end to this one's at this block's end
+    Ramp g = s->g;
+    const AdditiveFns *F = &ADDITIVE_FNS[lga - 8];
+    const int rz = rq | rq0;
+    Ramp gm = g;
+    q31 gr = 0, gd = 0;
+    if (rz) {                                                 // the reese: the first read at the level times the rest of its share,
+        const q31 km = (q31)((u32)(32768 - rq) << 16), kr = (q31)((u32)rq << 16);   // the second at the level times its share
+        gm.v = mul(g.v, km); gm.d = mul(g.d, km);
+        gr = mul(g.v, kr); gd = mul(g.d, kr);
+        if (UNLIKELY(rq != rq0)) {                            // its share moving: each level from the last block's share at its
+            const q31 ge = g.v + g.d * BLOCK, kr0 = (q31)((u32)rq0 << 16);   // end to this one's at this block's end
             const q31 r0 = mul(g.v, kr0), r1 = mul(ge, kr);
-            gm.v = g.v - r0; gm.d = ((ge - r1) - gm.v) >> 5;   // (HB samples)
-            gr = r0; gd2 = (r1 - r0) >> 4;                     // (HB / 2 points)
+            gm.v = g.v - r0; gm.d = ((ge - r1) - gm.v) >> 6;   // (BLOCK samples)
+            gr = r0; gd = (r1 - r0) >> 6;
         }
-        if (s->skip) {
-            s->ph = (lga == 9 ? additive_play1<9> : additive_play1<8>)(ta, ph0, ih, &gm, out);
-            (lga == 9 ? additive_rza1<9> : additive_rza1<8>)(ta, &p2, ih2 << 1, gr, gd2, out);
-        } else {
-            i32 c[HB / 2 + 1];
-            if (!v1) {
-                s->ph = (lga == 9 ? additive_play2<9> : additive_play2<8>)(ta, tb, ph0, ih, x0, &gm, out);
-                (lga == 9 ? additive_rz2<9> : additive_rz2<8>)(ta, tb, &p2, ih2 << 1, x0, ADDITIVE_DX << 1, c);
-            } else {
-                s->ph = additive_play2v(ta, tb, ph0, ih, x0, ADDITIVE_DX * step, lga, lgb, &gm, out);
-                additive_rzv(ta, tb, &p2, ih2 << 1, x0, (ADDITIVE_DX * step) << 1, lga, lgb, c);
-            }
-            additive_rzadd(c, gr, gd2, out);
-        }
-        g.v += g.d * HB;
-        s->ph2 = p2;
-    } else {
-        s->ph = s->skip ? (lga == 9 ? additive_play1<9> : additive_play1<8>)(ta, ph0, ih, &g, out)
-              : !v1 ? (lga == 9 ? additive_play2<9> : additive_play2<8>)(ta, tb, ph0, ih, x0, &g, out)
-                    : additive_play2v(ta, tb, ph0, ih, x0, ADDITIVE_DX * step, lga, lgb, &g, out);
-        s->ph2 = s->ph;                                       // (in step with the first until it comes in)
     }
+    u32 p2 = s->ph2;
+    if (UNLIKELY(bite)) {                                     // during the bite the table holds (ta is tb): its two reads, then
+        u32 q, iq; i32 m0, dm;                                // the reese's added
+        additive_bite_at(s, ph0, ih, rz ? s->rr : 0, &q, &iq, &m0, &dm);
+        s->ph = F->rd(ta, ph0, ih, out); F->xf(ta, q, iq, m0, dm, out);
+        additive_mix<false>(out, &gm, 0, 0, 0);
+        if (rz) F->add1(ta, &p2, ih2, gr, gd, out);
+    } else if (UNLIKELY(s->skip) && !rz) s->ph = F->play1(ta, ph0, ih, &gm, out);   // one table (gm is g)
+    else if (UNLIKELY(s->skip)) {                                       // one table, the two reads mixed (from the last block's share)
+        s->ph = F->rd(ta, ph0, ih, out); p2 = F->xf(ta, p2, ih2, rq0, (rq - rq0) >> 6, out);
+        Ramp g1 = g; additive_mix<false>(out, &g1, 0, 0, 0);   // (g itself is stepped on below)
+    } else {                                                  // crossfading: the reads, then (with the reese, its own, crossfaded
+        i32 c[BLOCK];                                         // the same way) at the level
+        if (UNLIKELY(v1)) s->ph = additive_play2v(ta, tb, ph0, ih, x0, lga, lgb, out);
+        else s->ph = F->xf2(ta, tb, ph0, ih, x0, out);
+        if (rz) {
+            if (UNLIKELY(v1)) p2 = additive_play2v(ta, tb, p2, ih2, x0, lga, lgb, c);
+            else p2 = F->xf2(ta, tb, p2, ih2, x0, c);
+            additive_mix<true>(out, &gm, c, rr0, s->rr);
+        } else additive_mix<false>(out, &gm, 0, 0, 0);
+    }
+    s->ph2 = rz ? p2 : s->ph;                                 // (in step with the first until it comes in)
+    g.v += g.d * BLOCK;
     s->g.v = g.v;
-    if (bite) (lga == 9 ? additive_bite<9> : additive_bite<8>)(s, ta, ph0, ih, g0, g.d, out);   // (ta is tb)
-    half_up<0>(&s->up, out, final);
-    if (last && !s->skip) {                       // the next crossfade: into the table just built
+    if (UNLIKELY(last) && !s->skip) {                       // the next crossfade: into the table just built
         const int t = s->ia; s->ia = s->ib; s->ib = s->ic; s->ic = t == s->ia ? 3 - s->ia - s->ib : t;   // (after the first, both sides one table)
     }
-    if (s->nb < 65536) s->nb++;
-    s->stage = bite || last ? 0 : st + step;
+    s->stage = bite || last ? 0 : st + 1;
+    s->stdy = held && !bite && !s->fade && rq == rq0 && s->g.d == 0;   // (the next block the same, if nothing moves)
+    s->vn = v->note; s->ih = ih; s->ih2 = ih2;
+}
+// A settled block (additive_full found it held, its level and the reese's share still, and the knobs and the note haven't moved
+// since): additive_full's own reads with what it worked out, without working it out again.
+NOINL ALIGN32 void additive_held(Additive *s, q31 *out) {
+    const AdditiveFns *F = &ADDITIVE_FNS[s->lg[s->ia] - 8];
+    const int16_t *t = s->tab[s->ia];
+    Ramp g = { s->g.v, 0 };
+    const u32 ph = s->ph, ih = s->ih;
+    if (s->rq) { F->rd(t, ph, ih, out); s->ph2 = F->xfg(t, s->ph2, s->ih2, s->rq, g.v, out); }
+    else F->play1(t, ph, ih, &g, out);
+    s->ph = ph + (ih << 6);
+    if (!s->rq) s->ph2 = s->ph;
+    s->stage = s->stage + 1 == ADDITIVE_ROUND ? 0 : s->stage + 1;
+}
+static ALIGN32 void additive_render(Voice *v, const q31 *p, q31 *final) {
+    Additive *s = &v->u.additive;
+    if (s->stdy && !v->first && v->note == s->vn && p[0] == s->sp[0] && p[1] == s->sp[1] && p[2] == s->sp[2] && p[3] == s->sp[3])
+        additive_held(s, final);
+    else additive_full(v, p, final);
 }
 
 // ============================================================================
@@ -845,7 +1001,7 @@ SYN_API void syn_start(Voice *v, i32 engine, i32 note_q8, q31 velocity, u32 seed
 // KNOB_SLOW) go a tenth of the way (13.8 ms, stock Hardsync's). It takes the word at once on a note's first block, and once within 1/1024 of it, so a
 // held knob is exactly the host's (and the engines' change detectors rest). The stepped knobs take it as it is, as stock's do:
 // resonator's body, barcode's ratio and color, ether's light, gem's cut. Additive's are all left as they are: it takes its
-// knobs once a table round (99 ms) and crossfades.
+// knobs once a table round (49 ms) and crossfades.
 #define KNOB_SMOOTH 0xefd60eu                                 // four bits an engine, resonator's the lowest: 0xe 0x0 0x6 0xd 0xf 0xe
 #define KNOB_SLOW 0x040600u                                   // of those, the slow ones: barcode 0x6, twist 0x4
 SYN_API void syn_render(Voice *v, const q31 *params, q31 *out) {
