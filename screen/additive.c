@@ -565,7 +565,7 @@ static void line_piece(xyd_frame *f, u32 node, i32 a, i32 b) {   // columns a..b
 
 static void display(void *sv, const xyd_input *in, xyd_frame *f) {
     beam_state *s = (beam_state *)sv;
-    static const char *const titles[4] = {"shape", "growl", "twin", "plasma"};
+    static const char *const titles[4] = {"smear", "growl", "twin", "plasma"};
     sc_own_header(f, in, titles);
     // the knobs, as the sketch read its 00..99: growl x0.53 .. x2 (to 0.01), twin 0 .. 12 px (to 0.1), plasma 7 steps
     const i32 core = sc_sdiv((53 + sc_sdiv(147 * knob99(in->parameters[1]) + 49, 99)) << 10, 100);
@@ -644,4 +644,4 @@ static void display(void *sv, const xyd_input *in, xyd_frame *f) {
 }
 
 typedef beam_state sc_state;   // the screen's state by one name, so a machine can check it fits its DisplayState
-const xyd_screen screen_additive = {"additive", {"shape", "growl", "twin", "plasma"}, sizeof(beam_state), art, reset, display};
+const xyd_screen screen_additive = {"additive", {"smear", "growl", "twin", "plasma"}, sizeof(beam_state), art, reset, display};

@@ -5,7 +5,7 @@
   "parameters": [
     {
       "id": "shape",
-      "label": "shape",
+      "label": "smear",
       "default": 0.0,
       "mapping": {
         "kind": "linear",

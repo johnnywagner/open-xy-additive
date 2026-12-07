@@ -9,7 +9,7 @@ Plain fixed-point C++, four controls, its own drawn screen in greys.
 
 | Control | What it does |
 | --- | --- |
-| shape | The source: saw, square, a narrowing pulse, a hard-sync sweep, then prime-numbered harmonics only. |
+| smear | The source: saw, square, a narrowing pulse, a hard-sync sweep, then prime-numbered harmonics only. (Labelled shape before v1.1.1; its id is still `shape`, so presets and projects keep its value.) |
 | growl | A resonant bump swept up the harmonics; above 50 a second, vowel-like bump and a short "yow" bite at each note. |
 | twin | Notches through the harmonics; above 50 a detuned second read (a reese) beating locked to the note. |
 | plasma | A front through the harmonics: few at 00, each flashing as the front passes, all of them at 99. |

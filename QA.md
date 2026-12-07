@@ -28,7 +28,7 @@ Note the SDK commit and firmware each full pass used.
 
 ## Its page and controls
 
-- [ ] Each control (shape, growl, twin, plasma) through its whole range, both directions: the sound follows, with no clicks, jumps or
+- [ ] Each control (smear, growl, twin, plasma) through its whole range, both directions: the sound follows, with no clicks, jumps or
       silence at the ends; the screen follows it and shows its 00..99 value
 - [ ] Fast turns: the value keeps up, no flicker or slowdown
 - [ ] The page while playing and while stopped, and after leaving it and coming back: nothing stale,
@@ -85,7 +85,7 @@ Unmute it everywhere.
 
 - [ ] Low (C1) and high (C7) notes play in tune; a pitch bend glides smoothly, also across about 139 Hz (C#3), where the
       wavetable changes size
-- [ ] shape 53, growl 99, twin 00, plasma 96 on a low note: loud but not clipped or harsher than its neighbours (a power
+- [ ] smear 53, growl 99, twin 00, plasma 96 on a low note: loud but not clipped or harsher than its neighbours (a power
       sum that once overflowed there)
 - [ ] Hold a note with every knob still for a minute, then turn one: it sounds throughout
 - [ ] Eight-note chords and fast repeated notes play without dropouts or clicks

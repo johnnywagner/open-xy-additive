@@ -9,7 +9,7 @@
 static const char *const ENGINE_NAMES[ENGINE_COUNT] = { "resonator", "additive", "barcode", "ether", "twist", "gem" };
 static const char *const KNOB_NAMES[ENGINE_COUNT][4] = {
     { "body", "color", "texture", "warble" },
-    { "shape", "growl", "twin", "plasma" },
+    { "smear", "growl", "twin", "plasma" },
     { "ratio", "depth", "feedback", "color" },
     { "halo", "light", "orbit", "unison" },
     { "tone", "pinch", "res", "drive" },
