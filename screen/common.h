@@ -146,24 +146,47 @@ static inline void sc_number(char *out, i32 v) {
     out[i] = 0;
 }
 
-// A knob's value 00..99, as stock's own synths show it: v * 100 >> 31, in 32 bits.
-static inline void sc_two_digits(char t[3], i32 q31) {
+// Keep the low 16 bits in the stock percentage conversion, including near a boundary.
+static inline i32 sc_percent(i32 q31) {
     const u32 v = q31 < 0 ? 0u : (u32)q31;
-    u32 pc = ((v >> 16) * 100u + (((v & 0xffffu) * 100u) >> 16)) >> 15;
-    if (pc > 99) pc = 99;
-    t[0] = (char)('0' + pc / 10); t[1] = (char)('0' + pc % 10); t[2] = 0;
+    return (i32)(((v >> 16) * 100u + (((v & 0xffffu) * 100u) >> 16)) >> 15);
 }
-// The stock header's values as 00..99 in place of its 0.0..100.0 (Frame.header overrides the shown value).
-static inline void sc_header_values(xyd_frame *f, const xyd_input *in) {
-    for (u32 i = 0; i < 4; i++) { char t[3]; sc_two_digits(t, in->parameters[i]); xyd_header(f, i, t); }
+static inline void sc_two_digits(char t[3], i32 q31) {
+    const i32 pc = sc_percent(q31);
+    const i32 tens = (pc * 205) >> 11;  // exact floor(pc / 10) for 00..99
+    t[0] = (char)('0' + tens); t[1] = (char)('0' + pc - 10 * tens); t[2] = 0;
 }
-// The screen's own header (art_own_header): the titles, and each control's value 00..99 as stock shows it, in text
-// slots 0..7, where the stock header puts them.
+
+// The stock SVG baselines are 10 and 17.44 px. Apply the observed device offset
+// to text only, keeping the original 20 px bar, font sizes and horizontal spacing.
+#define SC_TEXT_DY XYD_UNIT
+static inline void sc_header_pair(xyd_frame *f, u32 i, const char *title, const char *value) {
+    xyd_text_set(f, i, (5 + 120 * (i32)i) << 10, (10 << 10) + SC_TEXT_DY, XYD_UNIT, title);
+    xyd_text_set(f, 4 + i, (65 + 120 * (i32)i) << 10, 17859 + SC_TEXT_DY, XYD_UNIT, value);
+}
 static inline void sc_own_header(xyd_frame *f, const xyd_input *in, const char *const titles[4]) {
     for (u32 i = 0; i < 4; i++) {
         char t[3]; sc_two_digits(t, in->parameters[i]);
-        xyd_header(f, i, "");
-        xyd_text_set(f, i, (5 + 120 * (i32)i) << 10, 10 << 10, XYD_UNIT, titles[i]);
-        xyd_text_set(f, 4 + i, (65 + 120 * (i32)i) << 10, 17859, XYD_UNIT, t);
+        sc_header_pair(f, i, titles[i], t);
+    }
+}
+
+// Draw once in the panel. Full canvas removes the redundant SDK text and bar.
+static inline void sc_canvas(xyd_art *a) {
+    float p[8];
+    art_full_canvas(a);
+    pts_rect(p, 0, 0, 480, 220);
+    art_path(a, -1, p, 4, G_K, ART_NONE, 0);
+}
+static inline void sc_panel(xyd_art *a, int stepped) {
+    static const u32 bar[8] = {G_K, G_32, G_4B, G_64, G_7D, G_96, G_AF, G_CD};
+    sc_canvas(a);
+    for (u32 i = 0; i < 8; i++) {
+        if (stepped) {
+            float p[8];
+            pts_rect(p, 60.f * i, 0, 60, 20);
+            art_path(a, -1, p, 4, bar[i], ART_NONE, 0);
+        }
+        art_text(a, i, i < 4 ? 10.f : 20.f, stepped && (i & 3) >= 2 ? G_K : 0xCBCBCBu);
     }
 }

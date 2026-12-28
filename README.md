@@ -41,6 +41,18 @@ keep any change mechanical, so `tests/` (the engine's golden hashes) still passe
 | `screen/`, `display.*`, `panel.svg.fragment` | The screen |
 | `definition.json`, `machine.json`, `presets/` | Controls, resources and the starting sound |
 | `tests/sound.cpp` | Golden hashes, and that the machine plays exactly the engine across keys C1 to C7 within its peak |
+| `tests/header.cpp` | Label text, readout positions and values on both sides of each control boundary |
+| `tests/retrigger.cpp` | Repeated notes, bends, changing controls and voice reuse |
+
+## Machine file
+
+This revision uses SDK 2.0 and definition schema 2. The saved control IDs, slots and init preset stay compatible
+with the previous release. The screen owns its text so the vertical correction stays local to this synth.
+
+To include the [loadable machine](https://github.com/etcetc000/open-xy/blob/staging/docs/loadable.md)
+in a staging build, add `--loader-base --machine . --loadable additive` to the SDK build options from this directory.
+The result is `candidate/open-xy/modules/additive.xymod`. Keep the layout from the target installation.
+The loader base and its registration files are separate from the module.
 
 ## Develop
 
@@ -52,8 +64,8 @@ python ../open-xy/sdk.py preview --machine . --out ../previews/additive-001
 python ../open-xy/tools/serve_harness.py --preview ../previews/additive-001
 ```
 
-The workflow in `.github/workflows` runs the same checks on Linux and compiles the native module on Windows, against
-the open-xy commit it names (`OPEN_XY_REF`).
+The workflow in `.github/workflows` runs the same checks on Linux and checks the native build and standalone
+`.xymod` on Windows. Both jobs use the pinned staging commit (`OPEN_XY_REF`).
 
 ## Hardware
 

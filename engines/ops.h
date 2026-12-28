@@ -2,8 +2,8 @@
 // through the SDK's opxy::q31 helpers, which keep the Blackfin instructions in the SDK's own headers, so the machine has
 // no #if and no assembly. tests/golden.txt checks this file gives the same sound as engines/ops.h.
 #pragma once
-#include <opxy/q31.hpp>
-#include <opxy/q15.hpp>
+#include <opxy/math/Q31.hpp>
+#include <opxy/math/Q15.hpp>
 
 // The three entry points are file-local: each machine includes engines.cpp in its one engine.cpp, so six machines in
 // one firmware never define the same names.

@@ -1017,19 +1017,21 @@ SYN_API void syn_render(Voice *v, const q31 *params, q31 *out) {
 }
 
 SYN_API i32 syn_voice_size(void) { return (i32)sizeof(Voice); }
-// log2 of x > 0, Q16: the top bit by a binary search, then the place in EXP2T (2^(i/256), Q30) by another, and a straight
-// line inside that 1/256 octave (good to a unit of Q16).
+// log2 of x > 0, Q16. Normalize the unsigned increment, then find its place in EXP2T
+// (2^(i/256), Q30) and interpolate within that 1/256 octave.
 static i32 log2_q16(u32 x) {
-    i32 e = 31;
-    if (!(x >> 16)) { x <<= 16; e -= 16; }
-    if (!(x >> 24)) { x <<= 8; e -= 8; }
-    if (!(x >> 28)) { x <<= 4; e -= 4; }
-    if (!(x >> 30)) { x <<= 2; e -= 2; }
-    if (!(x >> 31)) { x <<= 1; e -= 1; }
-    const u32 m = x >> 1;                                     // 1.0 .. 2.0 in Q30, as EXP2T
-    u32 i = 0;
-    for (u32 step = 128; step; step >>= 1)
-        if (EXP2T[i + step] <= m) i += step;
+    const i32 shift = x >> 31 ? 0 : norm_pos((q31)x) + 1;
+    const i32 e = 31 - shift;
+    const u32 m = (x << shift) >> 1;
+    // The eight fixed steps let Blackfin use constant offsets on changing pitches.
+    u32 i = EXP2T[128] <= m ? 128 : 0;
+    if (EXP2T[i + 64] <= m) i += 64;
+    if (EXP2T[i + 32] <= m) i += 32;
+    if (EXP2T[i + 16] <= m) i += 16;
+    if (EXP2T[i +  8] <= m) i +=  8;
+    if (EXP2T[i +  4] <= m) i +=  4;
+    if (EXP2T[i +  2] <= m) i +=  2;
+    if (EXP2T[i +  1] <= m) i +=  1;
     const u32 a = EXP2T[i], b = EXP2T[i + 1];
     return (e << 16) + (i32)(i << 8) + (i32)(((m - a) << 8) / (b - a));
 }

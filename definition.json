@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "id": "additive",
   "name": "Additive",
   "parameters": [
@@ -12,7 +12,9 @@
         "minimum": 0,
         "maximum": 1
       },
-      "display": "percent"
+      "slot": 0,
+      "unit": "none",
+      "caption": "stock00to99"
     },
     {
       "id": "growl",
@@ -23,7 +25,9 @@
         "minimum": 0,
         "maximum": 1
       },
-      "display": "percent"
+      "slot": 1,
+      "unit": "none",
+      "caption": "stock00to99"
     },
     {
       "id": "twin",
@@ -34,7 +38,9 @@
         "minimum": 0,
         "maximum": 1
       },
-      "display": "percent"
+      "slot": 2,
+      "unit": "none",
+      "caption": "stock00to99"
     },
     {
       "id": "plasma",
@@ -45,7 +51,9 @@
         "minimum": 0,
         "maximum": 1
       },
-      "display": "percent"
+      "slot": 3,
+      "unit": "none",
+      "caption": "stock00to99"
     }
   ],
   "presets": {},
@@ -65,7 +73,33 @@
       "palette": 1,
       "affine": 1,
       "quadratic": 1,
-      "commands": 18
+      "commands": 18,
+      "fullCanvas": 1
     }
+  },
+  "savedOrder": {
+    "parameters": [
+      [
+        "shape",
+        false,
+        []
+      ],
+      [
+        "growl",
+        false,
+        []
+      ],
+      [
+        "twin",
+        false,
+        []
+      ],
+      [
+        "plasma",
+        false,
+        []
+      ]
+    ],
+    "shift": []
   }
 }

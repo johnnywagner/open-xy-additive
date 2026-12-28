@@ -11,8 +11,8 @@ Note the SDK commit and firmware each full pass used.
 
 ## Setup
 
-- Build a firmware with the machine ([building firmware](https://github.com/etcetc000/open-xy/blob/staging/docs/build.md#3-add-your-machine))
-  and install it.
+- Use a compatible staging base with [`additive.xymod`](https://github.com/etcetc000/open-xy/blob/staging/docs/loadable.md)
+  enabled. Record its checksum and keep the same project layout through the comparison.
 - Create a new project, **plain**, without Additive: give track 1 a stock sound of its own and save it.
   Later steps load it as a project that never had the machine.
 - Create another new project, **qa**, for the pass: don't use a project you care about.
@@ -27,6 +27,10 @@ Note the SDK commit and firmware each full pass used.
       track's list
 
 ## Its page and controls
+
+- [ ] Switch between Prism and this page. Compare the label and digit baselines at 00, 09, 10 and 99.
+      Check for clipping at the bottom of the bar and for duplicate text.
+- [ ] Open an older project with this synth. Confirm all four values, locks and the init preset before saving a copy.
 
 - [ ] Each control (smear, growl, twin, plasma) through its whole range, both directions: the sound follows, with no clicks, jumps or
       silence at the ends; the screen follows it and shows its 00..99 value
@@ -107,8 +111,8 @@ Unmute it everywhere.
 ## CPU
 
 - [ ] Follow [hardware profiling](https://github.com/etcetc000/open-xy/blob/staging/docs/profiling.md):
-      a profiling build from committed source, every required workload collected, and the readout
-      kept with the commit it measured
+      use a profiling build from committed source with `--loadable additive --loadable-preload`.
+      Collect every required workload and keep the readout with the measured commit.
 - [ ] Run `sdk.py profile report`: inspect both average CPU (`block_percent`) and worst observed block
       CPU (`peak_percent`), and the workload that produced the spike; a heaviest-setting average is not a peak
 - [ ] Before submitting, copy the complete generated `cpu` member into the catalog entry; resolve clipped

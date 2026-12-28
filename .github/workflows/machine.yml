@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 env:
-  # The open-xy staging commit this release was checked against (SDK 1.42).
-  OPEN_XY_REF: 670c83321cad51b3857def0bb4a6b1b7270efdac
+  # The open-xy staging commit this release was checked against (SDK 2.0).
+  OPEN_XY_REF: 7b12d3fbe9693e6e8a5c005d503d856aed640993
 jobs:
   machine:
     runs-on: ubuntu-latest
@@ -50,3 +50,22 @@ jobs:
         run: python open-xy/sdk.py toolchain fetch
       - name: Native compile (no stock firmware or device)
         run: python open-xy/sdk.py compile --machine machine --out "${{ runner.temp }}/module"
+      - name: Build and verify the standalone machine file
+        shell: bash
+        working-directory: open-xy
+        run: |
+          python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from tooling import native
+          from tooling.machines import machine_at
+          from tooling.loadable.verifier import verify_package_index
+
+          machine = machine_at(Path('../machine').resolve())
+          tools = Path('local/toolchain').resolve()
+          out = Path(os.environ['RUNNER_TEMP']) / 'packages'
+          native.package_machines(out, tools / 'bin', tools, [machine])
+          index, verified = verify_package_index(out)
+          assert len(verified) == 1 and verified[0]['has_gui_part']
+          print(index['packages'][0]['file'], verified[0]['sha256'])
+          PYTHON

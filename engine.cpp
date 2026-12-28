@@ -10,25 +10,29 @@ namespace additive { namespace synthlab {
 namespace additive {
 inline void initialize(Voice& voice, Shared&, opxy::u32 owner) {
     voice.seed = owner * 0x9e3779b9u;
-    voice.velocity = 0x66666666;   // 0.8
+    voice.engine.vel = 0x66666666;   // 0.8
+    voice.increment = 0;
     voice.waiting = 0;
 }
 // The note's velocity, 1..127, before start: called once the SDK passes it (etcetc000/open-xy#361), ignored until then.
 inline void note(Voice& voice, Shared&, opxy::u32 velocity) {
-    voice.velocity = velocity >= 127 ? 0x7fffffff : (opxy::i32)(velocity * 16909320u);   // velocity / 127, Q31
+    voice.engine.vel = velocity >= 127 ? 0x7fffffff : (opxy::i32)(velocity * 16909320u);   // velocity / 127, Q31
 }
 inline void start(Voice& voice, Shared&, opxy::u32) { voice.waiting = 1; }
 inline void destroy(Voice&, Shared&, opxy::u32) {}
 
 inline void render(Voice& voice, Shared&, opxy::u32, opxy::Output output, opxy::Parameters parameters,
                    opxy::Pitch pitch) {
-    const opxy::i32 note = synthlab::syn_note_q8(pitch[0]);
+    // Retrigger even at the same pitch. Keep the existing velocity before syn_start clears the voice.
     if (voice.waiting) {
+        voice.increment = pitch[0];
+        const opxy::i32 note = synthlab::syn_note_q8(voice.increment);
         voice.seed = voice.seed * 1664525u + 1013904223u;
-        synthlab::syn_start(&voice.engine, synthlab::ENG_ADDITIVE, note, voice.velocity, voice.seed);
+        synthlab::syn_start(&voice.engine, synthlab::ENG_ADDITIVE, note, voice.engine.vel, voice.seed);
         voice.waiting = 0;
-    } else {
-        voice.engine.note = note;
+    } else if (pitch[0] != voice.increment) {
+        voice.increment = pitch[0];
+        voice.engine.note = synthlab::syn_note_q8(voice.increment);
     }
     synthlab::syn_render(&voice.engine, parameters, output);
 }

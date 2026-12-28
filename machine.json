@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "sdk": "1.25",
+  "sdk": "^2.0",
   "kind": "synth",
   "description": "Up to 256 harmonics shaped into a wavetable, with a front sweeping through them.",
   "presetDefaults": {

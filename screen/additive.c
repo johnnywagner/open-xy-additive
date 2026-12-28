@@ -37,7 +37,7 @@ typedef struct {
     i32 t[NOTES];         // each pass's age, Q16 s of the screen's time (1.2 x the clock)
     u32 serial, key;
     u32 phase;            // the bend's phase, Q16 turns
-    u8 ready, count;
+    u8 ready, count, was_lit, warm;
     i16 bs[MN];           // the bend's height, following the shrink about 0.12 s behind, Q12
     u8 heat[480];         // the line's warmth, Q8
     // the frame's working rows (kept here, off the stack)
@@ -281,8 +281,9 @@ static void bend(beam_state *s, i32 dt, i32 amp) {
                 const i32 A = (amp * smooth10(xyd_clamp((L << 10) / 320, 0, 1024))) >> 10;   // px Q8
                 for (i32 c = a; c < j; c++) {
                     i32 e = 1024;
-                    if (a > 0) e = (e * smooth10(xyd_clamp(((c - a) << 10) / 40, 0, 1024))) >> 10;
-                    if (j < MN) e = (e * smooth10(xyd_clamp(((j - 1 - c) << 10) / 40, 0, 1024))) >> 10;
+                    // Beyond 40 columns the smooth factor is exactly one.
+                    if (a > 0 && c - a < 40) e = smooth10(((c - a) << 10) / 40);
+                    if (j < MN && j - 1 - c < 40) e = (e * smooth10(((j - 1 - c) << 10) / 40)) >> 10;
                     const i32 w = xyd_sine(15 * (c - a) - ph);
                     Y[c] = (i16)(-((((A * w) >> 10) * e >> 10) * BD[c] >> 12));
                 }
@@ -332,16 +333,13 @@ static void bases(beam_state *s, i32 core) {
     close6(W, s->WH, s->B, P);
 }
 
-// One grey's half-thickness into C: the white as it is; a glow grows out from the closed base by its reach times
+// One grey's half-thickness into C: a glow grows out from the closed base by its reach times
 // the column's shrink (each lit column lends a circle of that radius). Worked on even columns, odd filled between.
-static void band(beam_state *s, u32 b) {
+static void band(beam_state *s, u32 b, i32 ja, i32 jb) {
     i16 *E = s->C;
-    if (b == WHITE) { for (i32 j = 0; j < MN; j++) E[j] = s->WH[j]; return; }
     const i16 *G = s->G, *S = s->S;
-    i32 ja = -1, jb = -1;
-    for (i32 j = 0; j < MN; j++) { E[j] = G[j] > 0 ? G[j] : 0; if (G[j] > 0) { if (ja < 0) ja = j; jb = j; } }
-    if (ja < 0) return;
-    i16 *P = s->pad + PAD;
+    for (i32 j = 0; j < MN; j++) E[j] = G[j] > 0 ? G[j] : 0;
+    if (ja > jb) return;
     const i32 k = band_reach[b];
     i32 tap[2 * PAD + 1], last = -1, Q = 0;   // the circle's heights, kept while the radius stays the same
     for (i32 j = ja; j <= jb; j++) {
@@ -352,23 +350,25 @@ static void band(beam_state *s, u32 b) {
         if (kj != last) {
             last = kj; Q = (kj + 255) >> 8;
             const i32 kk = (kj * kj) >> 8, inv = sc_sdiv(1 << 26, kk);             // kk: r^2 px^2 Q8
-            for (i32 u = -Q; u <= Q; u++) {
+            for (i32 u = 0; u <= Q; u++) {
                 const i32 r = ((u * u) * inv) >> 8;                               // (u / r)^2, Q10
-                tap[u + Q] = r > 1024 ? NEG : (kj * sq10(1024 - r)) >> 10;
+                const i32 height = r > 1024 ? NEG : (kj * sq10(1024 - r)) >> 10;
+                tap[Q - u] = height;
+                tap[Q + u] = height;
             }
         }
         const i32 o0 = (j - Q) & 1;                // the first even column in reach
-        i16 *o = E + j - Q + o0;
-        const i32 *t = tap + o0;
         if (j - Q + o0 < 0 || j + Q >= MN) {       // near the rows' ends: by the book
             for (i32 u = -Q + o0; u <= Q; u += 2) { const i32 i = j + u; if (i < 0 || i >= MN) continue; const i32 v = w + tap[u + Q]; if (v > E[i]) E[i] = (i16)v; }
             continue;
         }
-        for (i32 u = (2 * Q + 1 - o0 + 1) >> 1; u > 0; u--, o += 2, t += 2) { const i32 v = w + *t; if (v > *o) *o = (i16)v; }
+        for (i32 u = o0; u <= 2 * Q; u += 2) {
+            const i32 i = j - Q + u, v = w + tap[u];
+            if (v > E[i]) E[i] = (i16)v;
+        }
     }
     ja = ja - PAD < 0 ? 0 : ja - PAD; jb = jb + PAD > MN - 1 ? MN - 1 : jb + PAD;
     for (i32 i = ja | 1; i < jb; i += 2) E[i] = E[i - 1] > 0 && E[i + 1] > 0 ? (i16)((E[i - 1] + E[i + 1]) >> 1) : 0;
-    (void)P;
 }
 
 // ---- the outline: a band's profile fitted with quadratic curves ----
@@ -406,9 +406,10 @@ static void knot_weights(beam_state *s) {
 
 // Fits the band in d (half-thickness, px Q8) about the line 120.5 + Y into the outline; 0 if there is none.
 static int outline(xyd_path *path, const i16 *d, const i16 *Y, const i32 *cum, i32 *cover_a, i32 *cover_b) {
-    prof_t p = {d, Y, -1, -1};
-    for (i32 j = 0; j < MN; j++) if (d[j] > 77) { if (p.ja < 0) p.ja = j; p.jb = j; }
-    if (p.ja < 0) return 0;
+    prof_t p = {d, Y, 0, MN - 1};
+    while (p.ja < MN && d[p.ja] <= 77) ++p.ja;
+    if (p.ja == MN) return 0;
+    while (d[p.jb] <= 77) --p.jb;
     if (cover_a) { *cover_a = p.ja; *cover_b = p.jb; }   // where the white is drawn: the line never shows across it
     const i32 xa = (MX0 + p.ja) * 256, xe = (MX0 + p.jb + 1) * 256;
     const int ltip = xa > -4 * 256, rtip = xe < 484 * 256;
@@ -535,7 +536,7 @@ static int outline(xyd_path *path, const i16 *d, const i16 *Y, const i32 *cum, i
 static void art(xyd_art *a) {
     art_begin(a, BANDS, 0, NODES, 1);
     art_quadratic(a, CMDS);
-    art_own_header(a);                       // no header bar: the titles and values sit on black
+    sc_panel(a, 0);                       // no header bar: the titles and values sit on black
     art_palette(a, 0, G_CD, G_CD, 0);
     float q[2 * (2 * CMDS - 1)];
     for (u32 i = 0; i < 2 * CMDS - 1; i++) { q[2 * i] = 100.f + 8.f * (float)i; q[2 * i + 1] = 120.f + (i & 1 ? 4.f : -4.f); }
@@ -550,13 +551,6 @@ static void art(xyd_art *a) {
 }
 static void reset(void *sv) { beam_state *s = (beam_state *)sv; s->ready = 0; }
 
-// a knob's 00..99, as the header shows it
-static i32 knob99(i32 q31) {
-    const u32 v = q31 < 0 ? 0u : (u32)q31;
-    const u32 pc = ((v >> 16) * 100u + (((v & 0xffffu) * 100u) >> 16)) >> 15;
-    return pc > 99 ? 99 : (i32)pc;
-}
-
 static void line_piece(xyd_frame *f, u32 node, i32 a, i32 b) {   // columns a..b of row 120, or hidden
     if (a < 0 || b < a) { xyd_hide(f, node); return; }
     xyd_place(f, node, a << 10, 120 << 10, XYD_UNIT, 0, XYD_KEEP);
@@ -568,12 +562,12 @@ static void display(void *sv, const xyd_input *in, xyd_frame *f) {
     static const char *const titles[4] = {"smear", "growl", "twin", "plasma"};
     sc_own_header(f, in, titles);
     // the knobs, as the sketch read its 00..99: growl x0.53 .. x2 (to 0.01), twin 0 .. 12 px (to 0.1), plasma 7 steps
-    const i32 core = sc_sdiv((53 + sc_sdiv(147 * knob99(in->parameters[1]) + 49, 99)) << 10, 100);
-    const i32 amp = sc_sdiv((sc_sdiv(120 * knob99(in->parameters[2]) + 49, 99)) << 8, 10);
-    const i32 line = 6 - sc_sdiv(6 * knob99(in->parameters[3]) + 49, 99);   // 6 off .. 0 the brightest
+    const i32 core = sc_sdiv((53 + sc_sdiv(147 * sc_percent(in->parameters[1]) + 49, 99)) << 10, 100);
+    const i32 amp = sc_sdiv((sc_sdiv(120 * sc_percent(in->parameters[2]) + 49, 99)) << 8, 10);
+    const i32 line = 6 - sc_sdiv(6 * sc_percent(in->parameters[3]) + 49, 99);   // 6 off .. 0 the brightest
     const i32 rest = line >= 6 ? -1 : 5 - line;                             // its grey among the line's six
     if (!s->ready) {
-        s->ready = 1; s->count = 0; s->serial = in->note_serial; s->phase = 0; s->key = 1;
+        s->ready = 1; s->was_lit = s->warm = 0; s->count = 0; s->serial = in->note_serial; s->phase = 0; s->key = 1;
         for (u32 j = 0; j < MN; j++) s->bs[j] = 4096;
         for (u32 i = 0; i < 480; i++) s->heat[i] = 0;
     }
@@ -595,22 +589,42 @@ static void display(void *sv, const xyd_input *in, xyd_frame *f) {
     }
     s->count = (u8)keep;
     s->phase += (u32)(((u32)dt * 39322u) >> 16);   // 0.6 turns a second, Q16 turns
-    const int lit = merge(s, ps, np, core);
+    const int lit = np && merge(s, ps, np, core);
     if (lit) bend(s, dt, amp);
-    else for (u32 j = 0; j < MN; j++) { s->bs[j] = 4096; s->Y[j] = 0; }
+    else if (s->was_lit) for (u32 j = 0; j < MN; j++) s->bs[j] = 4096;
+    s->was_lit = (u8)lit;
     // the seven greys
     i32 ca = -1, cb = -1;
     s->key = s->key + 1 ? s->key + 1 : 1;
-    if (lit) { bases(s, core); knot_weights(s); }
+    i32 ja = 0, jb = MN - 1;
+    if (lit) {
+        bases(s, core);
+        knot_weights(s);
+        // All six glow bands grow from the same nonempty columns.
+        while (ja < MN && s->G[ja] <= 0) ++ja;
+        while (jb >= ja && s->G[jb] <= 0) --jb;
+    }
     for (u32 b = 0; b < BANDS; b++) {
         xyd_path *path = &f->paths[b];
         int shown = 0;
-        if (lit) { band(s, b); shown = outline(path, s->C, s->Y, s->cum, b == WHITE ? &ca : 0, b == WHITE ? &cb : 0); }
+        if (lit) {
+            if (b != WHITE) band(s, b, ja, jb);
+            shown = outline(path, b == WHITE ? s->WH : s->C, s->Y, s->cum, b == WHITE ? &ca : 0, b == WHITE ? &cb : 0);
+        }
         if (!shown) {
             if (!path->key || path->count < 2) { xyd_move_to(path, 0, 0); xyd_line_to(path, 1 << 10, 1 << 10); }   // the SDK checks every outline, shown or not
             xyd_hide(f, b);
         } else xyd_place(f, b, 0, 0, XYD_UNIT, 0, XYD_KEEP);
         path->key = s->key;
+    }
+    // Once the last afterglow has faded, the line is uniform. The clock and
+    // path records above still advance, including on a change to plasma.
+    if (!lit && !s->warm) {
+        for (i32 k = 0; k < 6; ++k) {
+            line_piece(f, LINE0 + k, k <= rest ? 0 : -1, 479);
+            line_piece(f, LINE0 + 6 + k, -1, -1);
+        }
+        return;
     }
     // the line: warm where the beam is (over 0.5 px of profile), ahead of it over 40 px, fading 0.05 s behind
     {
@@ -621,23 +635,28 @@ static void display(void *sv, const xyd_input *in, xyd_frame *f) {
         const i32 rise = xyd_clamp((dt * 8456) >> 16, 0, 256);                       // dt / 0.03, Q8
         const i32 fade = sc_exp2(-(i32)(((u32)dt * 29545u) >> 16));                   // exp(-dt / 0.05), Q10
         i16 *ranks = s->B;
+        u32 warm = 0;
         for (i32 i = 0; i < 480; i++) {
             const i32 dd = dist[i - MX0], target = dd <= 0 ? 255 : dd < 41 ? lead_heat[dd] : 0;
             i32 h = s->heat[i];
             h = target > h ? h + (((target - h) * rise) >> 8) : ((h * fade) >> 10 > target ? (h * fade) >> 10 : target);
             s->heat[i] = (u8)xyd_clamp(h, 0, 255);
-            i32 r = -1;
-            for (i32 k = 5; k >= 0; k--) if (s->heat[i] > heat_step[k]) { r = k; break; }
-            ranks[i] = r > rest ? r : rest;
+            warm |= s->heat[i];
+            i32 r = 5;
+            while (r > rest && s->heat[i] <= heat_step[r]) --r;
+            ranks[i] = (i16)r;
         }
+        s->warm = (u8)warm;
         // each grey of the line, on each side of where the white covers it, from its first to its last column
         const i32 c0 = ca >= 0 ? ca + MX0 : 480, c1 = cb >= 0 ? cb + MX0 : -1;   // screen columns the white covers
         for (u32 side = 0; side < 2; side++) {
-            const i32 lo = side ? (c1 + 1 > 0 ? c1 + 1 : 0) : 0, hi = side ? 479 : (c0 - 1 < 479 ? c0 - 1 : 479);
+            i32 lo = side ? (c1 + 1 > 0 ? c1 + 1 : 0) : 0, hi = side ? 479 : (c0 - 1 < 479 ? c0 - 1 : 479);
+            // Each brighter interval is contained in the previous one. Walk
+            // the two ends inward at most once across the line, even with gaps.
             for (i32 k = 0; k < 6; k++) {
-                i32 a = -1, b = -1;
-                for (i32 i = lo; i <= hi; i++) if (ranks[i] >= k) { if (a < 0) a = i; b = i; }
-                line_piece(f, LINE0 + 6 * side + (u32)k, a, b);
+                while (lo <= hi && ranks[lo] < k) ++lo;
+                while (lo <= hi && ranks[hi] < k) --hi;
+                line_piece(f, LINE0 + 6 * side + (u32)k, lo <= hi ? lo : -1, hi);
             }
         }
     }
