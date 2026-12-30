@@ -33,6 +33,10 @@ Note the SDK commit and firmware each full pass used.
 - [ ] The entrance ends within 0.2 seconds. Notes and knob turns work during it and do not
       restart it. With reduced motion enabled, the finished pose appears immediately.
 
+- [ ] Play a single note, then a fast run and a chord. The white beam and six shades merge smoothly.
+      Turn Twin from 00 past 50 while the beam is on screen. After the glow fades, check that the
+      thread follows Plasma and that a new note brings the beam back immediately.
+
 - [ ] Switch between Prism and this page. Compare the label and digit baselines at 00, 09, 10 and 99.
       Check for clipping at the bottom of the bar and for duplicate text.
 - [ ] Open an older project with this synth. Confirm all four values, locks and the init preset before saving a copy.

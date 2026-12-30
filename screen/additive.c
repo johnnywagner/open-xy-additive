@@ -33,9 +33,20 @@
 #define PAD 13           // room either side of a padded row: the widest circle's reach in columns
 #define NEG (-16384)     // an unlit column in a padded row     // the knots: px of length a radian of turning is worth
 
+// One band's spline basis. While both ends are clipped, every band in this
+// frame shares the same knots, samples and elimination factors. The two
+// right sides still use each band's own heights and fixed-point rounding.
+typedef struct {
+    i32 kx[SEGS + 1], gx[SEGS + 2], al[SEGS + 1];
+    i32 matrix[SEGS + 2][SEGS + 2];
+    i16 end[SEGS];    // cumulative number of samples
+    u32 missing;
+    int full;
+} fit_t;
+
 typedef struct {
     i32 t[NOTES];         // each pass's age, Q16 s of the screen's time (1.2 x the clock)
-    u32 serial, key;
+    u32 serial;
     u32 phase;            // the bend's phase, Q16 turns
     u8 ready, count, was_lit, warm;
     u16 entrance;
@@ -46,7 +57,7 @@ typedef struct {
     i32 cum[MN + 1];      // the outlines' knot weights, summed column by column
     i16 G[MN], WH[MN];    // the closed glow base and the closed white
     i16 pad[MN + 2 * PAD];   // a row with room either side, so the circles' loops need no bounds
-    u8 blk[MN];           // each column's 81-column block, for the join smoothing's window
+    fit_t fit;
 } beam_state;
 
 static const u32 band_grey[BANDS] = {G_19, G_32, G_4B, G_64, G_7D, G_96, G_CD};
@@ -172,7 +183,7 @@ static i32 height_at(const pass_t *p, i32 i) {
 static int merge(beam_state *s, const pass_t *ps, u32 np, i32 core) {
     i16 *H = s->H, *S = s->S;
     for (u32 j = 0; j < MN; j++) { H[j] = 0; S[j] = 0; }
-    int any = 0;
+    i32 first = MN, last = -1, peak = 0;
     for (u32 k = 0; k < np; k++) {
         const pass_t *p = &ps[k];
         const i32 off = MX0 * 256 - p->x0, di = off >> 8, fr = off & 255;   // sample = column + di + fr/256
@@ -204,55 +215,96 @@ static int merge(beam_state *s, const pass_t *ps, u32 np, i32 core) {
             }
             for (; i <= i1; i++) hp[i - i0] = (i16)height_at(p, i);                          // the head's end
         }
+        if (j0 < first) first = j0;
+        if (j1 > last) last = j1;
         i32 hi = hp[0];
+        if (!k) {
+            for (i32 j = j0; j <= j1; j++) {
+                const i32 hn = hp[j - j0 + 1], h = (hi * (256 - fr) + hn * fr) >> 8;
+                hi = hn;
+                H[j] = (i16)h;
+                if (h > 0) S[j] = (i16)(p->sc << 2);
+                if (h > peak) peak = h;
+            }
+            continue;
+        }
         for (i32 j = j0; j <= j1; j++) {
             const i32 hn = hp[j - j0 + 1];
             const i32 b = (hi * (256 - fr) + hn * fr) >> 8;
             hi = hn;
             if (b <= 0) continue;
-            any = 1;
             if ((p->sc << 2) > S[j]) S[j] = (i16)(p->sc << 2);
             // where two meet they flow together: a soft fillet of up to 1.5 px, its size growing with the thinner
             const i32 a = H[j], mx = a > b ? a : b, mn2 = 2 * (a < b ? a : b), kk = mn2 < 1536 ? mn2 : 1536;
             i32 v = mx;
             if (kk > 0) { const i32 g = kk - sc_abs(a - b); if (g > 0) v += (((g * g) >> 4) * fillet_inv[(kk + 8) >> 4]) >> 16; }
             H[j] = (i16)(v < 32767 ? v : 32767);
+            if (v > peak) peak = v;
         }
     }
-    if (!any) return 0;
+    if (!peak) return 0;
     // the shrink eases across the light at 1/48 a px (raised only), so the glow and bend change gradually
-    for (u32 j = 1; j < MN; j++) if (H[j] > 0 && H[j - 1] > 0 && S[j - 1] - 85 > S[j]) S[j] = (i16)(S[j - 1] - 85);
-    for (i32 j = MN - 2; j >= 0; j--) if (H[j] > 0 && H[j + 1] > 0 && S[j + 1] - 85 > S[j]) S[j] = (i16)(S[j + 1] - 85);
+    if (np > 1) {   // one pass has a uniform shrink wherever it is lit
+        for (i32 j = first + 1; j <= last; j++) if (H[j] > 0 && H[j - 1] > 0 && S[j - 1] - 85 > S[j]) S[j] = (i16)(S[j - 1] - 85);
+        for (i32 j = last - 1; j >= first; j--) if (H[j] > 0 && H[j + 1] > 0 && S[j + 1] - 85 > S[j]) S[j] = (i16)(S[j + 1] - 85);
+    }
     // where one pass's end meets another's body the edge climbs at most 1.5 px a px (inside the light)
     {
         const i32 cr = core > 1024 ? core : 1024, sl = sc_sdiv(1536 << 8, cr), fl = sc_sdiv(3072 << 8, cr);
-        for (u32 j = 1; j < MN; j++) if (H[j] > fl && H[j - 1] > fl && H[j - 1] - sl > H[j]) H[j] = (i16)(H[j - 1] - sl);
-        for (i32 j = MN - 2; j >= 0; j--) if (H[j] > fl && H[j + 1] > fl && H[j + 1] - sl > H[j]) H[j] = (i16)(H[j + 1] - sl);
+        for (i32 j = first + 1; j <= last; j++) if (H[j] > fl && H[j - 1] > fl && H[j - 1] - sl > H[j]) H[j] = (i16)(H[j - 1] - sl);
+        for (i32 j = last - 1; j >= first; j--) if (H[j] > fl && H[j + 1] > fl && H[j + 1] - sl > H[j]) H[j] = (i16)(H[j + 1] - sl);
     }
     // join smoothing, 40 px: two box passes inside the light, fading out near its ends so the round ends stay round
     {
         const i32 cr = core > 1024 ? core : 1024, fl = sc_sdiv(2048 << 8, cr), inv = sc_sdiv(1 << 20, 2 * fl);
-        i16 *V = s->A, *G = s->B, *M = s->C;
-        u8 *blk = s->blk;
-        for (u32 j = 0, c = 0, q = 0; j < MN; j++) { blk[j] = (u8)q; if (++c == 81) { c = 0; q++; } }
-        for (int pz = 0; pz < 2; pz++) {
-            for (u32 j = 0; j < MN; j++) V[j] = H[j];
-            // the least over each 81 px window, two sweeps of 81-column blocks (van Herk)
-            for (u32 j = 0, c = 0; j < MN; j++, c = c == 80 ? 0 : c + 1) G[j] = c ? (V[j] < G[j - 1] ? V[j] : G[j - 1]) : V[j];
-            for (i32 j = MN - 1, c = (MN - 1) % 81; j >= 0; j--, c = c ? c - 1 : 80) M[j] = (c == 80 || j == MN - 1) ? V[j] : (V[j] < M[j + 1] ? V[j] : M[j + 1]);
-            i32 sum = 0;
-            for (i32 u = -40; u <= 40; u++) sum += V[xyd_clamp(u, 0, MN - 1)];
-            for (i32 j = 0; j < MN; j++) {
-                if (V[j] > fl) {
-                    const i32 lo = j - 40 < 0 ? 0 : j - 40, hi = j + 40 > MN - 1 ? MN - 1 : j + 40;
-                    // (within one block the window starts at its start, or runs to the row's end)
-                    const i32 mn = blk[lo] == blk[hi] ? (lo == 81 * blk[lo] ? G[hi] : M[lo]) : (M[lo] < G[hi] ? M[lo] : G[hi]);
-                    const i32 w = smooth10(xyd_clamp(((mn - fl) * inv) >> 10, 0, 1024));
-                    const i32 avg = (sum * 809) >> 16;
-                    H[j] = (i16)(V[j] + (((avg - V[j]) * w) >> 10));
+        // The slope limit never raises the peak. Below the threshold every
+        // window has zero weight, so both smoothing passes are identities.
+        if (peak <= fl) return 1;
+        // Only a run of columns above fl can contain a window that moves.
+        // The minimum is over 81 columns, clamped at the screen margins.
+        // Beyond each run both passes are identities, including any gaps.
+        i16 *tmp = s->A, *prefix = s->B, *suffix = s->C;
+        for (i32 lo = first; lo <= last; ) {
+            if (H[lo] <= fl) { ++lo; continue; }
+            i32 hi = lo;
+            while (hi < last && H[hi + 1] > fl) ++hi;
+            const i32 begin = lo ? lo + 40 : 0, end = hi == MN - 1 ? hi : hi - 40;
+            if (begin <= end) {
+                for (i32 j = lo; j < begin; ++j) tmp[j] = H[j];
+                for (i32 j = end + 1; j <= hi; ++j) tmp[j] = H[j];
+                for (int pass = 0; pass < 2; ++pass) {
+                    const i16 *v = pass ? tmp : H;
+                    i16 *out = pass ? H : tmp;
+                    // Prefix and suffix minima in 81-column blocks. A whole
+                    // window spans at most two blocks, or exactly one.
+                    i32 block = lo;
+                    for (i32 a = lo; a <= hi; a += 81) {
+                        block = a;
+                        const i32 b = a + 80 < hi ? a + 80 : hi;
+                        i32 m = v[a];
+                        for (i32 j = a; j <= b; ++j) { if (v[j] < m) m = v[j]; prefix[j] = (i16)m; }
+                        m = v[b];
+                        for (i32 j = b; j >= a; --j) { if (v[j] < m) m = v[j]; suffix[j] = (i16)m; }
+                    }
+                    i32 sum = 0;
+                    for (i32 j = begin - 40; j <= begin + 40; ++j) sum += v[xyd_clamp(j, lo, hi)];
+                    for (i32 j = begin; j <= end; ++j) {
+                        const i32 a = j - 40, b = j + 40;
+                        i32 mn;
+                        if (a < lo) mn = prefix[b > hi ? hi : b];
+                        else if (b > hi && a >= block) mn = suffix[a];
+                        else {
+                            const i32 right = prefix[b > hi ? hi : b];
+                            mn = suffix[a] < right ? suffix[a] : right;
+                        }
+                        const i32 w = smooth10(xyd_clamp(((mn - fl) * inv) >> 10, 0, 1024));
+                        const i32 avg = (sum * 809) >> 16;
+                        out[j] = (i16)(v[j] + (((avg - v[j]) * w) >> 10));
+                        sum += v[b + 1 > hi ? hi : b + 1] - v[a < lo ? lo : a];
+                    }
                 }
-                sum += V[xyd_clamp(j + 41, 0, MN - 1)] - V[xyd_clamp(j - 40, 0, MN - 1)];
             }
+            lo = hi + 1;
         }
     }
     return 1;
@@ -268,9 +320,9 @@ static void bend(beam_state *s, i32 dt, i32 amp) {
         BD[j] = s->bs[j];
         Y[j] = 0;
     }
+    if (!amp) return;
     for (u32 j = 1; j < MN; j++) if (H[j] > 77 && H[j - 1] > 77 && BD[j - 1] - 85 > BD[j]) BD[j] = (i16)(BD[j - 1] - 85);
     for (i32 j = MN - 2; j >= 0; j--) if (H[j] > 77 && H[j + 1] > 77 && BD[j + 1] - 85 > BD[j]) BD[j] = (i16)(BD[j + 1] - 85);
-    if (!amp) return;
     const i32 ph = (i32)(((s->phase & 0xffffu) * 3600u) >> 16);
     i32 a = -1;
     for (i32 j = 0; j <= MN; j++) {
@@ -339,7 +391,7 @@ static void bases(beam_state *s, i32 core) {
 static void band(beam_state *s, u32 b, i32 ja, i32 jb) {
     i16 *E = s->C;
     const i16 *G = s->G, *S = s->S;
-    for (i32 j = 0; j < MN; j++) E[j] = G[j] > 0 ? G[j] : 0;
+    for (i32 j = 0; j < MN; j++) E[j] = G[j];  // close6 never produces negative heights
     if (ja > jb) return;
     const i32 k = band_reach[b];
     i32 tap[2 * PAD + 1], last = -1, Q = 0;   // the circle's heights, kept while the radius stays the same
@@ -405,8 +457,101 @@ static void knot_weights(beam_state *s) {
     }
 }
 
+// Factor once per set of knots. A and B are free between the closing
+// pass and the line afterglow. A holds three Q10 weights per sample. The
+// 488 px span needs at most 122 samples at 4 px, plus at most six extra
+// per segment shorter than 24 px and one round-up per segment (178 * 3 < MN).
+static void prepare_fit(fit_t *fit, i16 *weights, i16 *columns, const prof_t *p, const i32 *cum,
+                        i32 xl, i32 xr, i32 segs, int ltip, int rtip) {
+    fit->full = !ltip && !rtip;
+    // the knots
+    i32 *kx = fit->kx, *gx = fit->gx, *al = fit->al;
+    {
+        // a tip gets a curve of its own, about twice as long as the band is thick there (6 .. 30 px, at most a third)
+        kx[0] = xl; kx[segs] = xr;
+        i32 first = 1, last = segs - 1;
+        const i32 tmax = (xr - xl) / 3;
+        if (ltip && segs >= 3) { kx[1] = xl + xyd_clamp(xyd_clamp(2 * prof_d(p, xl + 4 * 256), 6 * 256, 30 * 256), 256, tmax); first = 2; }
+        if (rtip && segs >= 3) { kx[segs - 1] = xr - xyd_clamp(xyd_clamp(2 * prof_d(p, xr - 4 * 256), 6 * 256, 30 * 256), 256, tmax); last = segs - 2; }
+        // the rest shared out by the frame's knot weights, so each curve covers as much length and turning
+        const i32 la = kx[first - 1], lb = kx[last + 1];
+        const i32 parts = last - first + 2;
+        if (!cum) {
+            // With Twin flat, one pixel is exactly 256 units of weight.
+            for (i32 i = first; i <= last; ++i)
+                kx[i] = la + (i32)sc_udiv((u32)(lb - la) * (u32)(i - first + 1), (u32)parts);
+        } else {
+            const i32 ja = (la >> 8) - MX0, jb = (lb >> 8) - MX0;
+            const i32 base = cum[ja] + (((cum[ja + 1] - cum[ja]) * (la & 255)) >> 8);
+            const i32 total = cum[jb] + (((cum[jb + 1] - cum[jb]) * (lb & 255)) >> 8) - base;
+            i32 j = ja;
+            for (i32 s = first; s <= last; s++) {
+                const i32 want = base + (i32)sc_udiv((u32)(total > 0 ? total : 0) * (u32)(s - first + 1), (u32)parts);
+                while (j < jb && cum[j + 1] <= want) j++;
+                const i32 wc = cum[j + 1] - cum[j];
+                const i32 fr = sc_sdiv((want - cum[j]) << 8, wc > 0 ? wc : 1);
+                kx[s] = ((MX0 + j) << 8) + xyd_clamp(fr, 0, 256);
+            }
+        }
+        for (i32 s = 1; s < segs; s++) if (kx[s] < kx[s - 1] + 256) kx[s] = kx[s - 1] + 256;   // at least a px apart
+        for (i32 s = segs - 1; s >= 1; s--) if (kx[s] > kx[s + 1] - 256) kx[s] = kx[s + 1] - 256;
+    }
+    const i32 n = segs;
+    gx[0] = kx[0]; gx[n + 1] = kx[n];
+    for (i32 i = 1; i <= n; i++) gx[i] = (kx[i - 1] + kx[i]) >> 1;
+    if (n > 1 || !(ltip && rtip)) { if (ltip) gx[1] = kx[0]; if (rtip) gx[n] = kx[n]; }
+    al[0] = 1024; al[n] = 0;   // join j = al[j] P[j] + (1 - al[j]) P[j + 1], Q10
+    for (i32 j = 1; j < n; j++) al[j] = sc_sdiv((gx[j + 1] - kx[j]) << 10, gx[j + 1] - gx[j]);
+    i32 (*A)[SEGS + 2] = fit->matrix;
+    for (i32 i = 0; i < n + 2; i++) for (i32 j = 0; j < n + 2; j++) A[i][j] = 0;
+    {
+        i32 used = 0;
+        const i32 xstart = kx[0] + 256, xend = kx[n];
+        for (i32 k = 0; k < n; k++) {
+            fit->end[k] = (i16)used;
+            const i32 w = kx[k + 1] - kx[k], st = w >= 24 * 256 ? 4 : 2;      // long curves sampled every 4 px
+            i32 X = (kx[k] + 255) >> 8;
+            if ((X << 8) < xstart) X = xstart >> 8;
+            if ((X << 8) >= kx[k + 1] || (X << 8) >= xend) continue;
+            i32 f = sc_sdiv(((X << 8) - kx[k]) << 10, w);
+            const i32 step = sc_sdiv((st << 8) << 10, w);
+            const int kind = gx[k + 1] == kx[k] ? 1 : gx[k + 1] == kx[k + 1] ? 2 : 0;
+            const i32 a0 = al[k], a1 = al[k + 1];
+            i32 *A0 = A[k], *A1 = A[k + 1], *A2 = A[k + 2];
+            for (; (X << 8) < kx[k + 1] && (X << 8) < xend; X += st, f += step) {
+                const i32 fc = f > 1024 ? 1024 : f;
+                const i32 t = kind == 1 ? sq10(fc) : kind == 2 ? 1024 - sq10(1024 - fc) : fc;
+                const i32 u = 1024 - t, b0 = (u * u) >> 10, b1 = (2 * t * u) >> 10, b2 = (t * t) >> 10;
+                const i32 c0 = (b0 * a0) >> 10, c1 = ((b0 * (1024 - a0)) >> 10) + b1 + ((b2 * a1) >> 10), c2 = (b2 * (1024 - a1)) >> 10;
+                columns[used++] = (i16)(X - MX0);
+                *weights++ = (i16)c0; *weights++ = (i16)c1; *weights++ = (i16)c2;
+                A0[k] += (c0 * c0) >> 12; A0[k + 1] += (c0 * c1) >> 12; A0[k + 2] += (c0 * c2) >> 12;
+                A1[k + 1] += (c1 * c1) >> 12; A1[k + 2] += (c1 * c2) >> 12;
+                A2[k + 2] += (c2 * c2) >> 12;
+            }
+            fit->end[k] = (i16)used;
+        }
+        for (i32 i = 0; i < n + 2; i++) for (i32 j = 0; j < i; j++) A[i][j] = A[j][i];
+    }
+    fit->missing = 0;
+    for (i32 i = 1; i <= n; i++)
+        if (A[i][i] < 16) {
+            for (i32 j = 0; j < n + 2; j++) A[i][j] = A[j][i] = 0;
+            A[i][i] = 256;
+            fit->missing |= 1u << i;
+        }
+    // Save the two subdiagonal multipliers in the entries eliminated.
+    for (i32 i = 1; i <= n; i++)
+        for (i32 q = i + 1; q <= n && q <= i + 2; q++) {
+            if (!A[q][i]) continue;
+            const i32 f = sc_sdiv(A[q][i] << 10, A[i][i]);
+            A[q][i] = f;
+            for (i32 j = i + 1; j <= n && j <= i + 2; j++) A[q][j] -= (f * A[i][j]) >> 10;
+        }
+}
+
 // Fits the band in d (half-thickness, px Q8) about the line 120.5 + Y into the outline; 0 if there is none.
-static int outline(xyd_path *path, const i16 *d, const i16 *Y, const i32 *cum, i32 *cover_a, i32 *cover_b) {
+static int outline(beam_state *s, xyd_path *path, const i16 *d, const i16 *Y, const i32 *cum, i32 *cover_a, i32 *cover_b) {
     prof_t p = {d, Y, 0, MN - 1};
     while (p.ja < MN && d[p.ja] <= 77) ++p.ja;
     if (p.ja == MN) return 0;
@@ -419,98 +564,39 @@ static int outline(xyd_path *path, const i16 *d, const i16 *Y, const i32 *cum, i
     i32 segs = (xr - xl) >> 9;
     if (segs > SEGS) segs = SEGS;
     if (segs < 1) segs = 1;
-    // the knots
-    i32 kx[SEGS + 1];
-    {
-        // a tip gets a curve of its own, about twice as long as the band is thick there (6 .. 30 px, at most a third)
-        kx[0] = xl; kx[segs] = xr;
-        i32 first = 1, last = segs - 1;
-        const i32 tmax = (xr - xl) / 3;
-        if (ltip && segs >= 3) { kx[1] = xl + xyd_clamp(xyd_clamp(2 * prof_d(&p, xl + 4 * 256), 6 * 256, 30 * 256), 256, tmax); first = 2; }
-        if (rtip && segs >= 3) { kx[segs - 1] = xr - xyd_clamp(xyd_clamp(2 * prof_d(&p, xr - 4 * 256), 6 * 256, 30 * 256), 256, tmax); last = segs - 2; }
-        // the rest shared out by the frame's knot weights, so each curve covers as much length and turning
-        const i32 la = kx[first - 1], lb = kx[last + 1];
-        const i32 ja = (la >> 8) - MX0, jb = (lb >> 8) - MX0;
-        const i32 base = cum[ja] + (((cum[ja + 1] - cum[ja]) * (la & 255)) >> 8);
-        const i32 total = cum[jb] + (((cum[jb + 1] - cum[jb]) * (lb & 255)) >> 8) - base;
-        const i32 parts = last - first + 2;
-        i32 j = ja;
-        for (i32 s = first; s <= last; s++) {
-            const i32 want = base + (i32)sc_udiv((u32)(total > 0 ? total : 0) * (u32)(s - first + 1), (u32)parts);
-            while (j < jb && cum[j + 1] <= want) j++;
-            const i32 wc = cum[j + 1] - cum[j];
-            const i32 fr = sc_sdiv((want - cum[j]) << 8, wc > 0 ? wc : 1);
-            kx[s] = ((MX0 + j) << 8) + xyd_clamp(fr, 0, 256);
-        }
-        for (i32 s = 1; s < segs; s++) if (kx[s] < kx[s - 1] + 256) kx[s] = kx[s - 1] + 256;   // at least a px apart
-        for (i32 s = segs - 1; s >= 1; s--) if (kx[s] > kx[s + 1] - 256) kx[s] = kx[s + 1] - 256;
-    }
-    const i32 tip = 38;   // a tip's flat end: 0.3 px tall
-    // Each edge is a quadratic spline through the knots, smooth where the curves meet (each join on the line between
-    // its two controls), its controls fitted to the edge by least squares, sampled every 2 px. Tips: the curve leaves
-    // upright (its control straight above or below the tip), so the end is round. Top and bottom share the knots and
-    // the bottom's controls stay below the top's, so the two edges never cross.
-    const i32 n = segs;
-    i32 gx[SEGS + 2], al[SEGS + 1], P[2][SEGS + 2];
-    gx[0] = kx[0]; gx[n + 1] = kx[n];
-    for (i32 i = 1; i <= n; i++) gx[i] = (kx[i - 1] + kx[i]) >> 1;
-    if (n > 1 || !(ltip && rtip)) { if (ltip) gx[1] = kx[0]; if (rtip) gx[n] = kx[n]; }
-    al[0] = 1024; al[n] = 0;   // join j = al[j] P[j] + (1 - al[j]) P[j + 1], Q10
-    for (i32 j = 1; j < n; j++) al[j] = sc_sdiv((gx[j + 1] - kx[j]) << 10, gx[j + 1] - gx[j]);
+    fit_t *fit = &s->fit;
+    if (!fit->full || ltip || rtip) prepare_fit(fit, s->A, s->B, &p, cum, xl, xr, segs, ltip, rtip);
+    const i32 *kx = fit->kx, *gx = fit->gx, *al = fit->al;
+    const i32 (*A)[SEGS + 2] = fit->matrix;
+    const i32 n = segs, tip = 38;
+    i32 P[2][SEGS + 2], r[2][SEGS + 2];
     const i32 ref = 120 * 256 + 128;
     for (int e = 0; e < 2; e++) {
         const i32 sg = e ? 1 : -1;
         P[e][0] = (ltip ? prof_c(&p, kx[0]) + sg * tip : edge_y(&p, kx[0], sg)) - ref;
         P[e][n + 1] = (rtip ? prof_c(&p, kx[n]) + sg * tip : edge_y(&p, kx[n], sg)) - ref;
     }
-    // the normal equations: one matrix for both edges (they share the knots), a right side each. Rows and columns
-    // are the controls 0 .. n + 1; the two ends are known, so only 1 .. n are solved.
-    i32 A[SEGS + 2][SEGS + 2], r[2][SEGS + 2];
-    for (i32 i = 0; i < n + 2; i++) { r[0][i] = r[1][i] = 0; for (i32 j = 0; j < n + 2; j++) A[i][j] = 0; }
-    {
-        const i32 xstart = kx[0] + 256, xend = kx[n];
-        for (i32 k = 0; k < n; k++) {
-            const i32 w = kx[k + 1] - kx[k], st = w >= 24 * 256 ? 4 : 2;      // long curves sampled every 4 px
-            i32 X = (kx[k] + 255) >> 8;
-            if ((X << 8) < xstart) X = xstart >> 8;
-            if ((X << 8) >= kx[k + 1] || (X << 8) >= xend) continue;
-            i32 f = sc_sdiv(((X << 8) - kx[k]) << 10, w);
-            const i32 step = sc_sdiv((st << 8) << 10, w);
-            const int kind = gx[k + 1] == kx[k] ? 1 : gx[k + 1] == kx[k + 1] ? 2 : 0;
-            const i32 a0 = al[k], a1 = al[k + 1];
-            i32 *A0 = A[k], *A1 = A[k + 1], *A2 = A[k + 2], *R0 = r[0] + k, *R1 = r[1] + k;
-            for (; (X << 8) < kx[k + 1] && (X << 8) < xend; X += st, f += step) {
-                const i32 fc = f > 1024 ? 1024 : f;
-                const i32 t = kind == 1 ? sq10(fc) : kind == 2 ? 1024 - sq10(1024 - fc) : fc;
-                const i32 u = 1024 - t, b0 = (u * u) >> 10, b1 = (2 * t * u) >> 10, b2 = (t * t) >> 10;
-                const i32 c0 = (b0 * a0) >> 10, c1 = ((b0 * (1024 - a0)) >> 10) + b1 + ((b2 * a1) >> 10), c2 = (b2 * (1024 - a1)) >> 10;
-                const i32 j = X - MX0, yc = Y[j], dd = j >= p.ja && j <= p.jb ? d[j] : 0;
-                A0[k] += (c0 * c0) >> 12; A0[k + 1] += (c0 * c1) >> 12; A0[k + 2] += (c0 * c2) >> 12;
-                A1[k + 1] += (c1 * c1) >> 12; A1[k + 2] += (c1 * c2) >> 12;
-                A2[k + 2] += (c2 * c2) >> 12;
-                const i32 yt = yc - dd, yb = yc + dd;                              // Q8, about 120.5
-                R0[0] += (c0 * yt) >> 12; R0[1] += (c1 * yt) >> 12; R0[2] += (c2 * yt) >> 12;
-                R1[0] += (c0 * yb) >> 12; R1[1] += (c1 * yb) >> 12; R1[2] += (c2 * yb) >> 12;
-            }
+    for (i32 i = 0; i < n + 2; i++) r[0][i] = r[1][i] = 0;
+    const i16 *weights = s->A;
+    i32 used = 0;
+    for (i32 k = 0; k < n; ++k) {
+        i32 *R0 = r[0] + k, *R1 = r[1] + k;
+        while (used < fit->end[k]) {
+            const i32 j = s->B[used++], yc = Y[j], dd = j >= p.ja && j <= p.jb ? d[j] : 0;
+            const i32 c0 = *weights++, c1 = *weights++, c2 = *weights++;
+            const i32 yt = yc - dd, yb = yc + dd;
+            R0[0] += (c0 * yt) >> 12; R0[1] += (c1 * yt) >> 12; R0[2] += (c2 * yt) >> 12;
+            R1[0] += (c0 * yb) >> 12; R1[1] += (c1 * yb) >> 12; R1[2] += (c2 * yb) >> 12;
         }
-        for (i32 i = 0; i < n + 2; i++) for (i32 j = 0; j < i; j++) A[i][j] = A[j][i];
     }
-    // the known ends off the right sides: r_i -= A_i0 P_0 + A_i,n+1 P_n+1 (A Q8, r Q6 px: A P >> 10)
     for (int e = 0; e < 2; e++)
-        for (i32 i = 1; i <= n; i++) r[e][i] -= (A[i][0] * P[e][0] + A[i][n + 1] * P[e][n + 1]) >> 10;
-    // an unsampled control keeps the edge's own height
-    for (i32 i = 1; i <= n; i++)
-        if (A[i][i] < 16) {
-            for (i32 j = 0; j < n + 2; j++) A[i][j] = A[j][i] = 0;
-            A[i][i] = 256;
-            for (int e = 0; e < 2; e++) r[e][i] = (edge_y(&p, gx[i], e ? 1 : -1) - ref) >> 2;
+        for (i32 i = 1; i <= n; i++) {
+            if (fit->missing & (1u << i)) r[e][i] = (edge_y(&p, gx[i], e ? 1 : -1) - ref) >> 2;
+            else r[e][i] -= (A[i][0] * P[e][0] + A[i][n + 1] * P[e][n + 1]) >> 10;
         }
-    // solve (symmetric, banded, no pivots needed)
     for (i32 i = 1; i <= n; i++)
         for (i32 q = i + 1; q <= n && q <= i + 2; q++) {
-            if (!A[q][i]) continue;
-            const i32 f = sc_sdiv(A[q][i] << 10, A[i][i]);
-            for (i32 j = i; j <= n && j <= i + 2; j++) A[q][j] -= (f * A[i][j]) >> 10;
+            const i32 f = A[q][i];
             r[0][q] -= (f * r[0][i]) >> 10; r[1][q] -= (f * r[1][i]) >> 10;
         }
     for (int e = 0; e < 2; e++) {
@@ -527,6 +613,21 @@ static int outline(xyd_path *path, const i16 *d, const i16 *Y, const i32 *cum, i
     i32 J[2][SEGS + 1];
     for (int e = 0; e < 2; e++)
         for (i32 j = 0; j <= n; j++) J[e][j] = j == 0 ? P[e][0] : j == n ? P[e][n + 1] : ((al[j] * P[e][j] + (1024 - al[j]) * P[e][j + 1]) >> 10);
+    // Command kinds are fixed by the segment count. The joins and controls
+    // sometimes stop moving before the trail disappears. Keep the key in
+    // that case so the renderer can reuse the already installed curve.
+    int same = path->key && path->count == (u32)(2 * n + 2);
+    for (i32 j = 0; same && j <= n; ++j) {
+        const i32 top = j, bottom = 2 * n + 1 - j;
+        same = path->commands[top].end.x == Q10(kx[j]) && path->commands[top].end.y == Q10(J[0][j]) &&
+               path->commands[bottom].end.x == Q10(kx[j]) && path->commands[bottom].end.y == Q10(J[1][j]);
+        if (same && j) {
+            same = path->commands[top].control.x == Q10(gx[j]) && path->commands[top].control.y == Q10(P[0][j]) &&
+                   path->commands[bottom + 1].control.x == Q10(gx[j]) && path->commands[bottom + 1].control.y == Q10(P[1][j]);
+        }
+    }
+    if (same) return 1;
+    if (!++path->key) path->key = 1;
     xyd_move_to(path, Q10(kx[0]), Q10(J[0][0]));
     for (i32 s = 0; s < n; s++) xyd_quad_to(path, Q10(gx[s + 1]), Q10(P[0][s + 1]), Q10(kx[s + 1]), Q10(J[0][s + 1]));
     xyd_line_to(path, Q10(kx[n]), Q10(J[1][n]));
@@ -570,7 +671,7 @@ static void display(void *sv, const xyd_input *in, xyd_frame *f) {
     const i32 left = sc_entrance(&s->entrance, in, !s->ready, 192);
     const i32 opening = left ? (left * left + 18) / 36 : 0;   // squared remaining fraction, Q10
     if (!s->ready) {
-        s->ready = 1; s->was_lit = s->warm = 0; s->count = 0; s->serial = in->note_serial; s->phase = 0; s->key = 1;
+        s->ready = 1; s->was_lit = s->warm = 0; s->count = 0; s->serial = in->note_serial; s->phase = 0;
         for (u32 j = 0; j < MN; j++) s->bs[j] = 4096;
         for (u32 i = 0; i < 480; i++) s->heat[i] = 0;
     }
@@ -598,11 +699,11 @@ static void display(void *sv, const xyd_input *in, xyd_frame *f) {
     s->was_lit = (u8)lit;
     // the seven greys
     i32 ca = -1, cb = -1;
-    s->key = s->key + 1 ? s->key + 1 : 1;
     i32 ja = 0, jb = MN - 1;
     if (lit) {
         bases(s, core);
-        knot_weights(s);
+        if (amp) knot_weights(s);
+        s->fit.full = 0;
         // All six glow bands grow from the same nonempty columns.
         while (ja < MN && s->G[ja] <= 0) ++ja;
         while (jb >= ja && s->G[jb] <= 0) --jb;
@@ -612,16 +713,21 @@ static void display(void *sv, const xyd_input *in, xyd_frame *f) {
         int shown = 0;
         if (lit) {
             if (b != WHITE) band(s, b, ja, jb);
-            shown = outline(path, b == WHITE ? s->WH : s->C, s->Y, s->cum, b == WHITE ? &ca : 0, b == WHITE ? &cb : 0);
+            shown = outline(s, path, b == WHITE ? s->WH : s->C, s->Y, amp ? s->cum : 0, b == WHITE ? &ca : 0, b == WHITE ? &cb : 0);
         }
         if (!shown) {
-            if (!path->key || path->count < 2) { xyd_move_to(path, 0, 0); xyd_line_to(path, 1 << 10, 1 << 10); }   // the SDK checks every outline, shown or not
+            // The SDK validates hidden outlines too. Seed each once and
+            // leave its geometry alone on subsequent hidden frames.
+            if (!path->key) {
+                xyd_move_to(path, 0, 0);
+                xyd_line_to(path, 1 << 10, 1 << 10);
+                path->key = 1;
+            }
             xyd_hide(f, b);
         } else xyd_place(f, b, 0, 0, XYD_UNIT, 0, XYD_KEEP);
-        path->key = s->key;
     }
     // Once the last afterglow has faded, the line is uniform. The clock and
-    // path records above still advance, including on a change to plasma.
+    // note tracking still advance, including on a change to plasma.
     if (!lit && !s->warm) {
         // Draw the thread out from its centre. A real note takes over immediately.
         // Even with Plasma off, a faint thread appears and fades on selection.

@@ -64,7 +64,7 @@
     "sharedBytes": 0,
     "outputPeakQ31": 2147483647,
     "display": {
-      "stateBytes": 14152,
+      "stateBytes": 14144,
       "stateAlignment": 8,
       "paths": 7,
       "points": 0,
