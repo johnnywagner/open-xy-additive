@@ -53,7 +53,10 @@ Note the SDK commit and firmware each full pass used.
 
 - [ ] The track's LFO (M4) lists the machine's controls by their names, and moving one of them is heard,
       stopped and playing
-- [ ] The LFO on a choice control switches choices as it moves, and nothing freezes
+- [ ] Sweep Plasma across its range with a 16 Hz square LFO. Listen for distinct pulses at C4 and C5.
+      Check C2 for missed pulses and listen for clicks at each transition.
+- [ ] Move Twin through 50, repeat notes with Growl high and compare the attack with modulation off.
+      Try low chords and pitch bends around MIDI note 49 with Twin above 50. Listen for dropouts.
 - [ ] Rate, depth and shape behave as on a stock engine; turning the LFO off stops the movement
 
 Then turn the LFO off.
@@ -111,8 +114,9 @@ Unmute it everywhere.
 ## CPU
 
 - [ ] Follow [hardware profiling](https://github.com/etcetc000/open-xy/blob/staging/docs/profiling.md):
-      use a profiling build from committed source with `--loadable additive --loadable-preload`.
-      Collect every required workload and keep the readout with the measured commit.
+      build the committed machine into the firmware with `--profiling on --sweep on`.
+      Collect the full control sweep and keep the readout with the measured commit.
+      A separate `--loadable additive --loadable-preload` run measures only the midpoint for comparison.
 - [ ] Run `sdk.py profile report`: inspect both average CPU (`block_percent`) and worst observed block
       CPU (`peak_percent`), and the workload that produced the spike; a heaviest-setting average is not a peak
 - [ ] Before submitting, copy the complete generated `cpu` member into the catalog entry; resolve clipped
@@ -136,6 +140,7 @@ Not failures, but worth confirming they haven't changed.
 
 - A note sounds from its 11th block (about 14.5 ms; its 15th, about 20 ms, under about 139 Hz): its first wavetable is
   built over the blocks before.
-- Knob moves are heard over the next 50 to 100 ms, as tables are rebuilt and crossfaded; a fast LFO is followed at about 20 Hz.
+- Building a new table from idle takes about 35 ms at C2, 22 ms at C4 and 13 ms at C5. Allow another
+  5.8 ms for the fade. A moving control can wait until the next build. Fast LFOs can skip pulses in the bass.
 - Velocity: the SDK doesn't pass a synth its note velocity yet, so every note plays at velocity 0.8. The machine already defines the optional `note()` hook ([etcetc000/open-xy#361](https://github.com/etcetc000/open-xy/pull/361)) and will follow velocity once the SDK calls it. The OP-XY's own velocity gain still sets the level.
 - Level: the voice is rendered at full scale (declared `outputPeakQ31`), not the half scale the SDK suggests, to sit at the level of stock's engines.

@@ -21,10 +21,14 @@ It starts from a saved sound: the controls' defaults (Shift + M1) and the init p
 
 - A note sounds from its 11th block (about 14.5 ms; its 15th, about 20 ms, under about 139 Hz): its first wavetable is
   built over the blocks before.
-- Knob moves are heard over the next 50 to 100 ms, as tables are rebuilt and crossfaded; a fast LFO is followed at about 20 Hz.
+- Moving a control starts a new wavetable immediately when idle. A build takes about 35 ms at C2, 22 ms at C4
+  and 13 ms at C5. Tables crossfade over 5.8 ms. Continuous modulation waits for the next build to sample
+  the controls. Fast LFOs can still skip pulses on low notes.
+- Twin's detuned mix ramps across its full range in 11.6 ms. Moving a control during Growl's initial bite
+  shortens the remaining bite to at most 5.8 ms.
 - Velocity: the SDK doesn't pass a synth its note velocity yet, so every note plays at velocity 0.8. The machine already defines the optional `note()` hook ([etcetc000/open-xy#361](https://github.com/etcetc000/open-xy/pull/361)) and will follow velocity once the SDK calls it. The OP-XY's own velocity gain still sets the level.
-- CPU: a voice's table is rebuilt in small jobs while it plays, so the cost is spread evenly; with twin past 50 each
-  sample reads both tables twice (the reese), its heaviest case. The catalog entry carries the device readout.
+- The voice spreads table construction over several blocks. Twin above 50 adds a detuned read, and the
+  crossfade reads both tables. Check low chords under modulation as well as the catalog CPU sweep.
 - Memory: a voice is 9,688 bytes (three wavetables of up to 1024 points and the FFT's buffers).
 - Level: the voice is rendered at full scale (declared `outputPeakQ31`), not the half scale the SDK suggests, to sit at the level of stock's engines.
 

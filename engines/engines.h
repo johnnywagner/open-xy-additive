@@ -39,7 +39,7 @@ typedef struct {
     Half up;
 } Resonator;
 
-// ---- additive: a single-cycle wavetable rebuilt by an inverse FFT, its work spread over a round of 34 blocks
+// ---- additive: a single-cycle wavetable rebuilt by an inverse FFT, its work spread over a size-dependent number of blocks
 // Three tables (fading out, fading in, being built), the FFT buffers, and the partial levels in progress.
 #define BN 1024                         // largest table, points
 #define BK 256                          // most partials
