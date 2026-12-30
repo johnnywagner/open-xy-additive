@@ -509,8 +509,6 @@ NOINL ALIGN32 void additive_out(Additive *s, int16_t *t, int m0, int m1) {
 // early so every signed Q15 blend stays in [0, 32767].
 #define ADDITIVE_FADE 4
 #define ADDITIVE_DX (32768 / (ADDITIVE_FADE * BLOCK))
-#define ADDITIVE_RD1(T, P, Y) { const u32 i0 = (P) >> (32 - LG), f = ((P) << LG) >> 17; const i32 a0 = (T)[i0]; \
-    Y = a0 + L16((T)[i0 + 1] - a0, f); }
 #define ADDITIVE_OUT(Y) { g += gd; *o++ = mul((Y) << 15, g) << 4; }
 template <int LG> NOINL ALIGN32 u32 additive_play1(const int16_t *t, u32 ph, u32 ih, Ramp *gr, q31 *o) {
     q31 g = gr->v; const q31 gd = gr->d;
@@ -586,14 +584,16 @@ template <bool R> NOINL ALIGN32 void additive_mix(q31 *o, Ramp *gm, const i32 *c
     for (int n = BLOCK; n; --n) { g += gd; *o = mul((*o + L16(*c++, r0)) << 14, g) << 5; ++o; r0 += dr; }
     gm->v = g;
 }
-// The reese's second read (ph2, a step i2 a sample), every sample, as the first is (read less often, its harmonics past half that
-// rate folded back down: tones off the note's, a low one under it). One table: the first read, then the second mixed in at its
-// share (additive_rd, additive_xf: from the last block's share to this one's over the block), at the level; or, during the bite,
-// added at its own level (additive_add1: gr, a step gd a sample). Crossfading: crossfaded as the first is, then additive_mix.
-template <int LG> NOINL void additive_add1(const int16_t *t, u32 *ph2, u32 i2, q31 gr, q31 gd, q31 *o) {
-    u32 q = *ph2;
-    for (int n = BLOCK; n; --n) { q += i2; i32 y; ADDITIVE_RD1(t, q, y); gr += gd; *o++ += mul(y << 15, gr) << 4; }
-    *ph2 = q;
+// During Growl's attack, read Twin with the same interpolator as the main
+// oscillator. Apply both gain ramps in one pass, rounding each product before
+// summing so the output matches the two separate passes sample for sample.
+NOINL ALIGN32 void additive_bite_mix(q31 *o, const i32 *twin, const Ramp *gm, q31 gr, q31 gd) {
+    q31 g = gm->v; const q31 d = gm->d;
+    for (int n = BLOCK; n; --n) {
+        g += d; gr += gd;
+        *o = (mul(*o << 15, g) << 4) + (mul(*twin++ << 15, gr) << 4);
+        ++o;
+    }
 }
 // tone's bite (its upper half): each note opens through a comb made of the sound itself, the table read again a fraction of a
 // cycle ahead and mixed in, so the harmonics where the two reads cancel dip: the fraction shrinks to nothing, sending the dips up
@@ -626,13 +626,12 @@ typedef struct {                                          // each table size's o
     u32 (*rd)(const int16_t *, u32, u32, q31 *);
     u32 (*xf)(const int16_t *, u32, u32, i32, i32, q31 *);
     u32 (*xfg)(const int16_t *, u32, u32, i32, q31, q31 *);
-    void (*add1)(const int16_t *, u32 *, u32, q31, q31, q31 *);
     u32 (*xf2)(const int16_t *, const int16_t *, u32, u32, i32, q31 *);
 } AdditiveFns;
 static const AdditiveFns ADDITIVE_FNS[3] = {
-    { additive_play1<8>, additive_rd<8>, additive_xf<8>, additive_xfg<8>, additive_add1<8>, additive_xf2<8> },
-    { additive_play1<9>, additive_rd<9>, additive_xf<9>, additive_xfg<9>, additive_add1<9>, additive_xf2<9> },
-    { additive_play1<10>, additive_rd<10>, additive_xf<10>, additive_xfg<10>, additive_add1<10>, additive_xf2<10> },
+    { additive_play1<8>, additive_rd<8>, additive_xf<8>, additive_xfg<8>, additive_xf2<8> },
+    { additive_play1<9>, additive_rd<9>, additive_xf<9>, additive_xfg<9>, additive_xf2<9> },
+    { additive_play1<10>, additive_rd<10>, additive_xf<10>, additive_xfg<10>, additive_xf2<10> },
 };
 // The build, as jobs: each a chunk (i of n) of one step. A round's plan gives each block its jobs.
 // The note's first table has a plan of its own, silent and so with more to each block.
@@ -722,8 +721,9 @@ static const AdditiveJob ADDITIVE_WARM9[ADDITIVE_WARM][ADDITIVE_JOBS] = {
     { { BJ_PRE, 190, 256 }, { BJ_R4A, 0, 232 } },
     { { BJ_R4A, 232, 256 }, { BJ_R4B, 0, 256 }, { BJ_R4C, 0, 40 } },
     { { BJ_R4C, 40, 256 }, { BJ_R2, 0, 136 } },
-    { { BJ_R2, 136, 256 }, { BJ_OUT, 0, 103 } },
-    { { BJ_OUT, 103, 256 } },
+    // Leave more of the output pass for the final block, which has no FFT work.
+    { { BJ_R2, 136, 256 }, { BJ_OUT, 0, 80 } },
+    { { BJ_OUT, 80, 256 } },
 };
 static const AdditiveJob ADDITIVE_WARM8[ADDITIVE_WARM][ADDITIVE_JOBS] = {
     { { BJ_SET, 0, 256 }, { BJ_BND, 0, 256 }, BJ_NONE },
@@ -804,6 +804,9 @@ NOINL void additive_warm(Voice *v, const q31 *p, u32 inc, i32 nx, q31 *final) {
     const int wl = (s->set.lg == 10 ? ADDITIVE_WARM10_N : ADDITIVE_WARM) - 1;   // (a 1024-point table takes longer)
     if (st == wl) {                        // then both sides of the crossfade are it, the next one is built in table 1
         s->ia = 0; s->ib = 0; s->ic = 1; s->warm = 0;
+        // Both reads now use the table we just built. Avoid rerunning the settings and
+        // bounds jobs after the attack. A changed pitch or control still starts a build.
+        s->skip = 1;
         ramp_set(&s->g, 0);                               // it starts at the cycle's start and fades in over its first two
         s->ph = (u32)0 - (inc << 6);                      // blocks: coming in at full, part way through a cycle, it thumped
         s->fade = 2;                                      // at every note
@@ -882,12 +885,15 @@ NOINL ALIGN32 void additive_full(Voice *v, const q31 *p, q31 *final) {
         }
     }
     u32 p2 = s->ph2;
-    if (UNLIKELY(bite)) {                                     // during the bite the table holds (ta is tb): its two reads, then
-        u32 q, iq; i32 m0, dm;                                // the reese's added
+    if (UNLIKELY(bite)) {                                     // during the bite the table holds (ta is tb)
+        u32 q, iq; i32 m0, dm;
         additive_bite_at(s, ph0, ih, rz ? s->rr : 0, &q, &iq, &m0, &dm);
         s->ph = F->rd(ta, ph0, ih, out); F->xf(ta, q, iq, m0, dm, out);
-        additive_mix<false>(out, &gm, 0, 0, 0);
-        if (rz) F->add1(ta, &p2, ih2, gr, gd, out);
+        if (rz) {
+            i32 c[BLOCK];
+            p2 = F->rd(ta, p2, ih2, c);
+            additive_bite_mix(out, c, &gm, gr, gd);
+        } else additive_mix<false>(out, &gm, 0, 0, 0);
     } else if (UNLIKELY(single) && !rz) s->ph = F->play1(ta, ph0, ih, &gm, out);   // one table (gm is g)
     else if (UNLIKELY(single)) {                                       // one table, the two reads mixed (from the last block's share)
         s->ph = F->rd(ta, ph0, ih, out); p2 = F->xf(ta, p2, ih2, rq0, (rq - rq0) >> 6, out);
