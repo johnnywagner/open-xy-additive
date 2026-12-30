@@ -51,7 +51,7 @@ keep any change mechanical, so `tests/` (the engine's golden hashes) still passe
 ## Machine file
 
 This revision uses SDK 2.0 and definition schema 2. The saved control IDs, slots and init preset stay compatible
-with the previous release. The screen owns its text so the vertical correction stays local to this synth.
+with the previous release. The screen uses the same label and value positions as Prism.
 
 To include the [loadable machine](https://github.com/etcetc000/open-xy/blob/staging/docs/loadable.md)
 in a staging build, add `--loader-base --machine . --loadable additive` to the SDK build options from this directory.

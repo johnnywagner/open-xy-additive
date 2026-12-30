@@ -18,6 +18,9 @@ int main() {
     constexpr bool barcodePage = false;
     constexpr bool gemPage = false;
     static_assert(machine::Frame::text_count == (barcodePage ? 4 : 8));
+    // Stock four-column positions in Q10. Barcode has its own row below the bars.
+    constexpr unsigned titleX = 5119, valueX = 66559;
+    constexpr int titleY = 10240, valueY = barcodePage ? 180 * 1024 : 17858;
     // Exercise every percent transition and both sides of all 18 enum boundaries.
     for (unsigned j = 0; j < 118; ++j) {
         const unsigned steps = j < 100 ? 100 : 18;
@@ -43,10 +46,10 @@ int main() {
                 char digits[3];
                 const unsigned pc = (word * 100ull) >> 31;
                 std::snprintf(digits, sizeof digits, "%02u", pc);
-                const auto x = barcodePage ? (81 + 106 * i) * 1024 - 16 * 563 : (65 + 120 * i) * 1024;
-                if ((!barcodePage && (title.y != 11 * 1024 || unsigned(title.x) != (5 + 120 * i) * 1024 ||
+                const auto x = barcodePage ? (81 + 106 * i) * 1024 - 16 * 563 : valueX + 120 * i * 1024;
+                if ((!barcodePage && (title.y != titleY || unsigned(title.x) != titleX + 120 * i * 1024 ||
                      title.scale != 1024 || std::strcmp(title.chars, cut ? cuts[body] : labels[i]))) ||
-                    value.y != (barcodePage ? 181 * 1024 : 18883) || unsigned(value.x) != x ||
+                    value.y != valueY || unsigned(value.x) != x ||
                     value.scale != 1024 || std::strcmp(value.chars, cut ? "" : digits)) {
                     std::printf("FAIL control %u word %d: %s %s at %d,%d\n", i, word, title.chars,
                                 value.chars, value.x, value.y);

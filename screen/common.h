@@ -157,12 +157,15 @@ static inline void sc_two_digits(char t[3], i32 q31) {
     t[0] = (char)('0' + tens); t[1] = (char)('0' + pc - 10 * tens); t[2] = 0;
 }
 
-// The stock SVG baselines are 10 and 17.44 px. Apply the observed device offset
-// to text only, keeping the original 20 px bar, font sizes and horizontal spacing.
-#define SC_TEXT_DY XYD_UNIT
+// Prism, Dissolve and Wavetable use x = 4.9999 / 64.9999 + 120 per column,
+// y = 10 / 17.4399. Match the stock SVG parser's integer Q10 conversion.
+// Keep the fractional part until after scaling, with no extra pixel offset.
 static inline void sc_header_pair(xyd_frame *f, u32 i, const char *title, const char *value) {
-    xyd_text_set(f, i, (5 + 120 * (i32)i) << 10, (10 << 10) + SC_TEXT_DY, XYD_UNIT, title);
-    xyd_text_set(f, 4 + i, (65 + 120 * (i32)i) << 10, 17859 + SC_TEXT_DY, XYD_UNIT, value);
+    const i32 column = (i32)i * 120 * XYD_UNIT;
+    const i32 title_x = 49999 * XYD_UNIT / 10000;
+    const i32 value_y = 174399 * XYD_UNIT / 10000;
+    xyd_text_set(f, i, column + title_x, 10 * XYD_UNIT, XYD_UNIT, title);
+    xyd_text_set(f, 4 + i, column + title_x + 60 * XYD_UNIT, value_y, XYD_UNIT, value);
 }
 static inline void sc_own_header(xyd_frame *f, const xyd_input *in, const char *const titles[4]) {
     for (u32 i = 0; i < 4; i++) {
