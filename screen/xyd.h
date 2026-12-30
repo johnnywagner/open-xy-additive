@@ -64,6 +64,8 @@ static inline void hide(opxy::draw::AffineNode &n) { place(n, 0, 0, XYD_UNIT, 0,
 static inline void turn(opxy::draw::Node &n, xyd_turn_t t) { n.cos = t.cos; n.sin = t.sin; }
 static inline void stretch(opxy::draw::Node &, i32) {}
 static inline void stretch(opxy::draw::AffineNode &n, i32 sx) { n.a = sx; }   // after place: x scaled by sx, y by the scale
+static inline void slant(opxy::draw::Node &, i32) {}
+static inline void slant(opxy::draw::AffineNode &n, i32 skew) { n.c = skew; }   // after place: x offset by skew times y
 // after place: the matrix is still scale times the identity
 static inline void turn(opxy::draw::AffineNode &n, xyd_turn_t t) {
     const i32 s = n.d;
@@ -79,6 +81,9 @@ static inline void xyd_shade(xyd_frame *f, u32 node, u32 shade, u32 paint) {
 }
 static inline void xyd_turn(xyd_frame *f, u32 node, xyd_turn_t t) { if (node < xyd_frame::node_count) xyd_node_kind::turn(f->nodes[node], t); }
 static inline void xyd_stretch(xyd_frame *f, u32 node, i32 sx) { if (node < xyd_frame::node_count) xyd_node_kind::stretch(f->nodes[node], sx); }
+static inline void xyd_slant(xyd_frame *f, u32 node, i32 skew) {
+    if (node < xyd_frame::node_count) xyd_node_kind::slant(f->nodes[node], skew);
+}
 // A quadratic outline (AffineQuadraticFrame), command by command; templates, so a frame without them never sees them.
 template <class P> static inline void xyd_move_to(P *p, i32 x, i32 y) {
     p->count = 1; p->commands[0].kind = opxy::draw::PathVerb::move_to; p->commands[0].control.x = p->commands[0].control.y = 0;

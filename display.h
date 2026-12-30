@@ -6,5 +6,5 @@
 namespace additive {
 // resources.display in definition.json: paths, points, nodes, texts, palette.
 using Frame = opxy::draw::AffineQuadraticFrame<7, 18, 19, 8, 1>;
-struct alignas(8) DisplayState { opxy::u32 words[3538]; };   // the screen's own state (14148 bytes)
+struct alignas(8) DisplayState { opxy::u32 words[3538]; };   // the screen's own state (14152 bytes)
 }

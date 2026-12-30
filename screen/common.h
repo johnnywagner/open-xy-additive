@@ -39,6 +39,16 @@ static inline i32 sc_abs(i32 v) { return v < 0 ? -v : v; }
 // a cheap repeatable random number for index i (0 .. 1023)
 static inline i32 sc_hash(u32 i) { i = (i ^ 61u) ^ (i >> 16); i *= 9u; i ^= i >> 4; i *= 0x27d4eb2du; i ^= i >> 15; return (i32)(i & 1023u); }
 
+// The SDK resets a synth display on page activation and track selection.
+// Time in Q10 seconds. Ignore time spent away from the page, and finish
+// immediately if reduced motion is enabled, including partway through.
+static inline i32 sc_entrance(u16 *left, const xyd_input *in, int first, i32 duration) {
+    if (in->reduced_motion) *left = 0;
+    else if (first) *left = (u16)duration;
+    else if (*left) *left -= xyd_clamp(in->elapsed, 0, *left);
+    return *left;
+}
+
 // A note's life on screen: time since the last start, whether held, and a rough level that rises with a
 // note and rings out after its release (`ring` Q10 fraction of the gap closed per 1/60 s on the way down).
 typedef struct { xyd_notes notes; u32 ready, serial; i32 since, level, released; } sc_life;

@@ -28,6 +28,11 @@ Note the SDK commit and firmware each full pass used.
 
 ## Its page and controls
 
+- [ ] Select this track on M1 and switch between two tracks using this synth. On each selection,
+      the thread extends from the centre and settles at the Plasma level. The header stays still.
+- [ ] The entrance ends within 0.2 seconds. Notes and knob turns work during it and do not
+      restart it. With reduced motion enabled, the finished pose appears immediately.
+
 - [ ] Switch between Prism and this page. Compare the label and digit baselines at 00, 09, 10 and 99.
       Check for clipping at the bottom of the bar and for duplicate text.
 - [ ] Open an older project with this synth. Confirm all four values, locks and the init preset before saving a copy.

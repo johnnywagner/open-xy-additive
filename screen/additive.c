@@ -38,6 +38,7 @@ typedef struct {
     u32 serial, key;
     u32 phase;            // the bend's phase, Q16 turns
     u8 ready, count, was_lit, warm;
+    u16 entrance;
     i16 bs[MN];           // the bend's height, following the shrink about 0.12 s behind, Q12
     u8 heat[480];         // the line's warmth, Q8
     // the frame's working rows (kept here, off the stack)
@@ -566,6 +567,8 @@ static void display(void *sv, const xyd_input *in, xyd_frame *f) {
     const i32 amp = sc_sdiv((sc_sdiv(120 * sc_percent(in->parameters[2]) + 49, 99)) << 8, 10);
     const i32 line = 6 - sc_sdiv(6 * sc_percent(in->parameters[3]) + 49, 99);   // 6 off .. 0 the brightest
     const i32 rest = line >= 6 ? -1 : 5 - line;                             // its grey among the line's six
+    const i32 left = sc_entrance(&s->entrance, in, !s->ready, 192);
+    const i32 opening = left ? (left * left + 18) / 36 : 0;   // squared remaining fraction, Q10
     if (!s->ready) {
         s->ready = 1; s->was_lit = s->warm = 0; s->count = 0; s->serial = in->note_serial; s->phase = 0; s->key = 1;
         for (u32 j = 0; j < MN; j++) s->bs[j] = 4096;
@@ -620,8 +623,12 @@ static void display(void *sv, const xyd_input *in, xyd_frame *f) {
     // Once the last afterglow has faded, the line is uniform. The clock and
     // path records above still advance, including on a change to plasma.
     if (!lit && !s->warm) {
+        // Draw the thread out from its centre. A real note takes over immediately.
+        // Even with Plasma off, a faint thread appears and fades on selection.
+        const i32 inset = (opening * 112 + 512) >> 10;
+        const i32 shine = xyd_clamp(rest + ((3 * opening + 512) >> 10), -1, 5);
         for (i32 k = 0; k < 6; ++k) {
-            line_piece(f, LINE0 + k, k <= rest ? 0 : -1, 479);
+            line_piece(f, LINE0 + k, k <= shine ? inset : -1, 479 - inset);
             line_piece(f, LINE0 + 6 + k, -1, -1);
         }
         return;
